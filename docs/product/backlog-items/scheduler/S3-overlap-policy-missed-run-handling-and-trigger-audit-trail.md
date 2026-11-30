@@ -85,7 +85,7 @@ This shipped baseline governs due-instant evaluation only; the `1.11.0` follow-o
 - [x] overlapping scheduled and manual requests receive durable, distinguishable audit decisions
 - [ ] completed, blocked, failed, and operator-aborted launch attempts remain retained with their status and outcome details
 - [ ] duplicate-suppressed requests are retained as separate events and shown with their decision and launch statuses in the UI
-- [ ] active claims survive control-plane restart and require explicit recovery when worker completion is unknown
+- [x] active claims survive control-plane restart and require explicit recovery when worker completion is unknown
 - [ ] direct ETL execution remains independent and existing due-instant policy behavior is preserved
 
 ## Related docs
@@ -108,9 +108,9 @@ Phase-1 baseline is shipped: overlap and missed-run policies are now explicit wi
 
 Phase-2 implementation is active for release `1.11.0`, after closure of F1 and the product-grade persistence lane (`R2` -> `R5`).
 
-Pre-release evidence: the selected-job launch service tests verify both directions of scheduled/manual contention and distinct `SKIPPED_OVERLAP` versus `ALREADY_RUNNING` decisions. The MySQL control-plane run also confirmed duplicate trigger-now requests are retained as separate events, with the second event marked `DUPLICATE_SUPPRESSED` / `NOT_STARTED` and linked to the accepted event. `powershell.exe -ExecutionPolicy Bypass -File .\scripts\generate-verification-report.ps1` passed 878 tests with no failures, plus positive and expected-negative smoke checks and all three persistence parity modes.
+Pre-release evidence: the selected-job launch service tests verify both directions of scheduled/manual contention and distinct `SKIPPED_OVERLAP` versus `ALREADY_RUNNING` decisions. The MySQL control-plane run confirmed duplicate trigger-now requests are retained as separate events, with the second event marked `DUPLICATE_SUPPRESSED` / `NOT_STARTED` and linked to the accepted event. A live restart-recovery check confirmed an `IN_PROGRESS` MySQL claim survived control-plane restart, blocked a subsequent request as `ALREADY_RUNNING` / `BLOCKED`, and was explicitly recovered to `ABORTED` after confirming the worker process had exited. `powershell.exe -ExecutionPolicy Bypass -File .\scripts\generate-verification-report.ps1` passed 878 tests with no failures, plus positive and expected-negative smoke checks and all three persistence parity modes.
 
-Still release-gated: restart recovery has not been exercised against a restarted control-plane process; scheduled/manual cross-origin arbitration has not been repeated live against MySQL; and the duplicate-status display has not been confirmed in a browser. Schedule detail history is intentionally schedule-linked only; manual job-level events are visible in that job's trigger history.
+Still release-gated: scheduled/manual cross-origin arbitration has not been repeated live against MySQL, and the duplicate-status display has not been confirmed in a browser. Schedule detail history is intentionally schedule-linked only; manual job-level events are visible in that job's trigger history.
 
 ### Trade-off Snapshot
 
