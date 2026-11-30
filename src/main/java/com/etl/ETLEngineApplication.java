@@ -1,6 +1,7 @@
 package com.etl;
 
 import com.etl.controlplane.ControlPlaneApiApplication;
+import com.etl.runner.EtlJobRunner;
 import org.springframework.boot.SpringApplication;
 import org.springframework.boot.autoconfigure.SpringBootApplication;
 import org.springframework.context.ConfigurableApplicationContext;
@@ -21,7 +22,8 @@ public class ETLEngineApplication {
 
 	public static void main(String[] args) {
 		ConfigurableApplicationContext context = SpringApplication.run(ETLEngineApplication.class, args);
-		int exitCode = SpringApplication.exit(context, () -> 0);
+		int jobExitCode = context.getBean(EtlJobRunner.class).processExitCode();
+		int exitCode = SpringApplication.exit(context, () -> jobExitCode);
 		System.exit(exitCode);
 	}
 

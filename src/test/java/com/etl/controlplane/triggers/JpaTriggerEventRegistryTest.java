@@ -69,6 +69,28 @@ class JpaTriggerEventRegistryTest {
 	}
 
 	@Test
+	void updatesDecisionForExistingTriggerEvent() {
+		TriggerEventRepository triggerEventRepository = mock(TriggerEventRepository.class);
+		TriggerEvent event = event("te-existing", "MANUAL", LocalDateTime.of(2026, 8, 19, 6, 0));
+		when(triggerEventRepository.findByTriggerEventId("te-existing")).thenReturn(Optional.of(event));
+		JpaTriggerEventRegistry registry = new JpaTriggerEventRegistry(
+				triggerEventRepository,
+				mock(TriggerSourceRepository.class),
+				mock(RunRecordRepository.class),
+				mock(ScheduleRepository.class),
+				mock(JpaControlPlanePkAllocator.class),
+				10,
+				"controlplane-test"
+		);
+
+		assertTrue(registry.updateDecision("te-existing", "ALREADY_RUNNING", "active launch claim"));
+
+		assertEquals("ALREADY_RUNNING", event.getDecisionStatus());
+		assertEquals("active launch claim", event.getMessage());
+		org.mockito.Mockito.verify(triggerEventRepository).save(event);
+	}
+
+	@Test
 	void paginatesScheduleEventsWithOffsetAndLimit() {
 		TriggerEventRepository triggerEventRepository = mock(TriggerEventRepository.class);
 		TriggerSourceRepository triggerSourceRepository = mock(TriggerSourceRepository.class);
@@ -173,6 +195,5 @@ class JpaTriggerEventRegistryTest {
 		return event;
 	}
 }
-
 
 

@@ -24,7 +24,9 @@ export function createAppScheduleDetailHelpers(options = {}) {
       : valueOrDash(item?.requestedAt);
     const origin = formatScheduleTriggerOriginToken(item?.triggerOrigin);
     const decision = valueOrDash(item?.decisionStatus);
+    const launchStatus = valueOrDash(item?.launchStatus);
     const triggerEventId = valueOrDash(item?.triggerEventId);
+    const duplicateOfTriggerEventId = valueOrDash(item?.duplicateOfTriggerEventId);
     const launchedRunId = String(item?.launchedRunId || "").trim();
 
     const decisionToken = String(item?.decisionStatus || "").trim().toUpperCase();
@@ -38,9 +40,20 @@ export function createAppScheduleDetailHelpers(options = {}) {
     decisionChip.textContent = decision;
 
     const metadata = document.createElement("span");
-    metadata.textContent = `${requestedAt} | origin=${origin} | triggerEventId=${triggerEventId} | launchedRunId=`;
+    metadata.textContent = `${requestedAt} | origin=${origin} | triggerEventId=${triggerEventId} | duplicateOf=${duplicateOfTriggerEventId} | launchedRunId=`;
 
     line.appendChild(decisionChip);
+    line.appendChild(document.createTextNode(" "));
+    const launchChip = document.createElement("span");
+    launchChip.className = "decision-chip";
+    const launchToken = String(item?.launchStatus || "").trim().toUpperCase();
+    if (launchToken === "SUCCEEDED") {
+      launchChip.classList.add("decision-chip-success");
+    } else if (launchToken === "FAILED" || launchToken === "BLOCKED" || launchToken === "ABORTED") {
+      launchChip.classList.add("decision-chip-error");
+    }
+    launchChip.textContent = `Launch: ${launchStatus}`;
+    line.appendChild(launchChip);
     line.appendChild(document.createTextNode(" "));
     line.appendChild(metadata);
 
@@ -58,6 +71,10 @@ export function createAppScheduleDetailHelpers(options = {}) {
     } else {
       line.appendChild(document.createTextNode("-"));
     }
+    const launchMessage = String(item?.launchMessage || "").trim();
+    if (launchMessage !== "") {
+      line.title = launchMessage;
+    }
 
     return line;
   }
@@ -67,4 +84,3 @@ export function createAppScheduleDetailHelpers(options = {}) {
     setScheduleDetailTriggersExpanded,
   };
 }
-

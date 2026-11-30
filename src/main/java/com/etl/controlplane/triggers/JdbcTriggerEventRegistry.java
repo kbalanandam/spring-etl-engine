@@ -12,6 +12,7 @@ import java.sql.Timestamp;
 import java.time.Instant;
 import java.util.List;
 import java.util.Locale;
+import java.util.Optional;
 import java.util.UUID;
 
 /**
@@ -27,24 +28,25 @@ public class JdbcTriggerEventRegistry implements TriggerEventRegistry {
 	);
 
 	private final JdbcTemplate jdbcTemplate;
-	private final int retentionPerJob;
 	private final boolean sqlServerDialect;
 	private final String auditActor;
 
 	@Autowired
 	public JdbcTriggerEventRegistry(JdbcTemplate jdbcTemplate,
-	                                @Value("${controlplane.triggers.retention-per-job:100}") int retentionPerJob,
 	                                @Value("${controlplane.db.vendor:mysql}") String dbVendor,
 	                                @Value("${spring.application.name:spring-etl-engine}") String applicationName) {
 		this.jdbcTemplate = jdbcTemplate;
-		this.retentionPerJob = Math.max(1, retentionPerJob);
 		this.sqlServerDialect = isSqlServerVendor(dbVendor);
 		this.auditActor = resolveAuditActor(applicationName);
 		initializeSchema();
 	}
 
 	public JdbcTriggerEventRegistry(JdbcTemplate jdbcTemplate, int retentionPerJob) {
-		this(jdbcTemplate, retentionPerJob, "mysql", "spring-etl-engine");
+		this(jdbcTemplate, "mysql", "spring-etl-engine");
+	}
+
+	public JdbcTriggerEventRegistry(JdbcTemplate jdbcTemplate, int ignoredRetention, String dbVendor, String applicationName) {
+		this(jdbcTemplate, dbVendor, applicationName);
 	}
 
 	@Override
@@ -57,12 +59,147 @@ public class JdbcTriggerEventRegistry implements TriggerEventRegistry {
 		return recordAcceptedInternal(scheduleId, "SCHEDULE", jobKey, reason, requestedBy, message);
 	}
 
+	@Override
+	public TriggerEventView recordDuplicateSuppressed(String scheduleId, String jobKey, String reason, String requestedBy,
+	                                                  String message, String duplicateOfTriggerEventId) {
+		return recordAcceptedInternal(scheduleId, scheduleId == null ? "MANUAL" : "SCHEDULE", jobKey, reason, requestedBy,
+				message, "DUPLICATE_SUPPRESSED", duplicateOfTriggerEventId);
+	}
+
+	@Override
+	public boolean updateDecision(String triggerEventId, String decisionStatus, String message) {
+		String normalizedId = normalize(triggerEventId);
+		if (normalizedId.isBlank()) {
+			return false;
+		}
+		return jdbcTemplate.update("""
+				update controlplane_trigger_event
+				set decision_status = ?, message = ?, updated_at = ?, updated_by = ?
+				where trigger_event_id = ?
+				""",
+				normalize(decisionStatus),
+				message,
+				Timestamp.from(Instant.now()),
+				auditActor,
+				normalizedId
+		) > 0;
+	}
+
+	@Override
+	public boolean tryAcquire(String selectedJobKey, String triggerEventId, String claimId, Instant claimedAt, boolean enforceActiveRun) {
+		String key = normalize(selectedJobKey);
+		String eventId = normalize(triggerEventId);
+		String normalizedClaimId = normalize(claimId);
+		if (key.isBlank() || eventId.isBlank() || normalizedClaimId.isBlank() || claimedAt == null) {
+			return false;
+		}
+		Timestamp now = Timestamp.from(claimedAt);
+		try {
+			return jdbcTemplate.update("""
+					update controlplane_trigger_event
+					set launch_status = ?, claim_id = ?, active_run_guard_enabled = ?, launch_started_at = ?,
+					    launch_completed_at = null, worker_pid = null, worker_exit_code = null,
+					    launch_message = null, updated_at = ?, updated_by = ?
+					where trigger_event_id = ? and lower(job_key) = ? and launch_status = ?
+					""",
+					LaunchStatus.IN_PROGRESS.name(), normalizedClaimId, enforceActiveRun, now, now, auditActor,
+					eventId, key.toLowerCase(Locale.ROOT), LaunchStatus.NOT_STARTED.name()) > 0;
+		} catch (DuplicateKeyException ex) {
+			if (enforceActiveRun && findActive(key).isPresent()) {
+				return false;
+			}
+			throw ex;
+		}
+	}
+
+	@Override
+	public boolean recordLaunchBlocked(String selectedJobKey, String triggerEventId, String decisionStatus,
+	                                  Instant attemptedAt, String message) {
+		String key = normalize(selectedJobKey);
+		String eventId = normalize(triggerEventId);
+		if (key.isBlank() || eventId.isBlank() || attemptedAt == null) {
+			return false;
+		}
+		Timestamp now = Timestamp.from(attemptedAt);
+		return jdbcTemplate.update("""
+				update controlplane_trigger_event
+				set launch_status = ?, decision_status = ?, launch_completed_at = ?, launch_message = ?,
+				    active_run_guard_enabled = ?, updated_at = ?, updated_by = ?
+				where trigger_event_id = ? and lower(job_key) = ?
+				  and launch_status in (?, ?)
+				""",
+				LaunchStatus.BLOCKED.name(), normalize(decisionStatus), now, message, false, now, auditActor,
+				eventId, key.toLowerCase(Locale.ROOT), LaunchStatus.NOT_STARTED.name(), LaunchStatus.IN_PROGRESS.name()) > 0;
+	}
+
+	@Override
+	public Optional<ActiveLaunch> findActive(String selectedJobKey) {
+		String key = normalize(selectedJobKey);
+		if (key.isBlank()) {
+			return Optional.empty();
+		}
+		return jdbcTemplate.query("""
+				select job_key, claim_id, trigger_event_id, launch_started_at, worker_pid
+				from controlplane_trigger_event
+				where lower(job_key) = ? and launch_status = ? and active_run_guard_enabled = ?
+				order by trigger_event_pk desc
+				""",
+				rs -> rs.next() ? Optional.of(new ActiveLaunch(
+						rs.getString("job_key"),
+						rs.getString("claim_id"),
+						rs.getString("trigger_event_id"),
+						rs.getTimestamp("launch_started_at") == null ? null : rs.getTimestamp("launch_started_at").toInstant(),
+						rs.getObject("worker_pid", Long.class)
+				)) : Optional.empty(),
+				key.toLowerCase(Locale.ROOT), LaunchStatus.IN_PROGRESS.name(), true);
+	}
+
+	@Override
+	public boolean updateWorkerPid(String triggerEventId, String claimId, long workerPid) {
+		Timestamp now = Timestamp.from(Instant.now());
+		return jdbcTemplate.update("""
+				update controlplane_trigger_event
+				set worker_pid = ?, updated_at = ?, updated_by = ?
+				where trigger_event_id = ? and claim_id = ? and launch_status = ?
+				""",
+				workerPid, now, auditActor, normalize(triggerEventId), normalize(claimId), LaunchStatus.IN_PROGRESS.name()) > 0;
+	}
+
+	@Override
+	public boolean finishLaunch(String triggerEventId, String claimId, LaunchStatus status, Integer workerExitCode,
+	                          String message, String updatedBy) {
+		if (status != LaunchStatus.SUCCEEDED && status != LaunchStatus.FAILED && status != LaunchStatus.ABORTED) {
+			return false;
+		}
+		Timestamp now = Timestamp.from(Instant.now());
+		String actor = normalize(updatedBy).isBlank() ? auditActor : normalize(updatedBy);
+		return jdbcTemplate.update("""
+				update controlplane_trigger_event
+				set launch_status = ?, launch_completed_at = ?, worker_exit_code = ?, launch_message = ?,
+				    updated_at = ?, updated_by = ?
+				where trigger_event_id = ? and claim_id = ? and launch_status = ?
+				""",
+				status.name(), now, workerExitCode, message, now, actor,
+				normalize(triggerEventId), normalize(claimId), LaunchStatus.IN_PROGRESS.name()) > 0;
+	}
+
 	private TriggerEventView recordAcceptedInternal(String scheduleId,
 	                                              String triggerOrigin,
 	                                              String jobKey,
 	                                              String reason,
 	                                              String requestedBy,
 	                                              String message) {
+		return recordAcceptedInternal(scheduleId, triggerOrigin, jobKey, reason, requestedBy, message, "ACCEPTED", null);
+	}
+
+	private TriggerEventView recordAcceptedInternal(String scheduleId,
+	                                              String triggerOrigin,
+	                                              String jobKey,
+	                                              String reason,
+	                                              String requestedBy,
+	                                              String message,
+	                                              String decisionStatus,
+	                                              String duplicateOfTriggerEventId) {
 		String normalizedJobKey = normalize(jobKey);
 		String normalizedScheduleId = normalizeScheduleId(scheduleId);
 		String normalizedReason = normalize(reason);
@@ -74,6 +211,8 @@ public class JdbcTriggerEventRegistry implements TriggerEventRegistry {
 		Instant requestedAt = Instant.now();
 		Timestamp requestedAtTimestamp = Timestamp.from(requestedAt);
 		String triggerEventId = "te-" + UUID.randomUUID();
+		String duplicateEventId = blankToNull(duplicateOfTriggerEventId);
+		Long duplicateEventPk = duplicateEventId == null ? null : resolveTriggerEventPk(duplicateEventId);
 
 		jdbcTemplate.update("""
 				insert into controlplane_trigger_event (
@@ -91,16 +230,26 @@ public class JdbcTriggerEventRegistry implements TriggerEventRegistry {
 					trigger_origin,
 					schedule_pk,
 					external_origin_key,
+					launch_status,
+					claim_id,
+					active_run_guard_enabled,
+					worker_pid,
+					launch_started_at,
+					launch_completed_at,
+					worker_exit_code,
+					launch_message,
+					duplicate_of_trigger_event_pk,
+					duplicate_of_trigger_event_id,
 					updated_at,
 					created_by,
 					updated_by
-				) values (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+				) values (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
 				""",
 				triggerEventPk,
 				triggerSourcePk,
 				triggerEventId,
 				normalizedJobKey,
-				"ACCEPTED",
+				decisionStatus,
 				normalizedReason,
 				normalizedRequestedBy,
 				requestedAtTimestamp,
@@ -110,22 +259,38 @@ public class JdbcTriggerEventRegistry implements TriggerEventRegistry {
 				triggerOrigin,
 				schedulePk,
 				null,
+				LaunchStatus.NOT_STARTED.name(),
+				null,
+				false,
+				null,
+				null,
+				null,
+				null,
+				null,
+				duplicateEventPk,
+				duplicateEventId,
 				requestedAtTimestamp,
 				auditActor,
 				auditActor
 		);
-		pruneOverflow(normalizedJobKey);
 
 		return new TriggerEventView(
 				triggerEventId,
 				normalizedJobKey,
-				"ACCEPTED",
+				decisionStatus,
 				normalizedReason,
 				normalizedRequestedBy,
 				requestedAt,
 				null,
 				message,
-				triggerOrigin
+				triggerOrigin,
+				LaunchStatus.NOT_STARTED.name(),
+				null,
+				null,
+				null,
+				duplicateEventId,
+				null,
+				false
 		);
 	}
 
@@ -143,7 +308,8 @@ public class JdbcTriggerEventRegistry implements TriggerEventRegistry {
 		if (sqlServerDialect) {
 			return jdbcTemplate.query("""
 					select trigger_event_pk, trigger_event_id, job_key, decision_status, reason, requested_by, requested_at, launched_run_id, message,
-					       trigger_origin, schedule_pk, external_origin_key,
+					       trigger_origin, schedule_pk, external_origin_key, launch_status, claim_id, active_run_guard_enabled, worker_pid, worker_exit_code,
+					       launch_message, duplicate_of_trigger_event_id,
 					       (select source_code from controlplane_trigger_source ts where ts.trigger_source_pk = controlplane_trigger_event.trigger_source_pk) as trigger_source_code
 					from controlplane_trigger_event
 					where job_key = ?
@@ -158,7 +324,8 @@ public class JdbcTriggerEventRegistry implements TriggerEventRegistry {
 		}
 		return jdbcTemplate.query("""
 				select trigger_event_pk, trigger_event_id, job_key, decision_status, reason, requested_by, requested_at, launched_run_id, message,
-				       trigger_origin, schedule_pk, external_origin_key,
+				       trigger_origin, schedule_pk, external_origin_key, launch_status, claim_id, active_run_guard_enabled, worker_pid, worker_exit_code,
+				       launch_message, duplicate_of_trigger_event_id,
 				       (select source_code from controlplane_trigger_source ts where ts.trigger_source_pk = controlplane_trigger_event.trigger_source_pk) as trigger_source_code
 				from controlplane_trigger_event
 				where job_key = ?
@@ -204,7 +371,8 @@ public class JdbcTriggerEventRegistry implements TriggerEventRegistry {
 		if (sqlServerDialect) {
 			return jdbcTemplate.query("""
 					select trigger_event_pk, trigger_event_id, job_key, decision_status, reason, requested_by, requested_at, launched_run_id, message,
-					       trigger_origin, schedule_pk, external_origin_key,
+					       trigger_origin, schedule_pk, external_origin_key, launch_status, claim_id, active_run_guard_enabled, worker_pid, worker_exit_code,
+					       launch_message, duplicate_of_trigger_event_id,
 					       (select source_code from controlplane_trigger_source ts where ts.trigger_source_pk = controlplane_trigger_event.trigger_source_pk) as trigger_source_code
 					from controlplane_trigger_event
 					where schedule_pk = ?
@@ -219,7 +387,8 @@ public class JdbcTriggerEventRegistry implements TriggerEventRegistry {
 		}
 		return jdbcTemplate.query("""
 						select trigger_event_pk, trigger_event_id, job_key, decision_status, reason, requested_by, requested_at, launched_run_id, message,
-						       trigger_origin, schedule_pk, external_origin_key,
+						       trigger_origin, schedule_pk, external_origin_key, launch_status, claim_id, active_run_guard_enabled, worker_pid, worker_exit_code,
+						       launch_message, duplicate_of_trigger_event_id,
 						       (select source_code from controlplane_trigger_source ts where ts.trigger_source_pk = controlplane_trigger_event.trigger_source_pk) as trigger_source_code
 						from controlplane_trigger_event
 						where schedule_pk = ?
@@ -276,7 +445,14 @@ public class JdbcTriggerEventRegistry implements TriggerEventRegistry {
 				rs.getTimestamp("requested_at").toInstant(),
 				launchedRunId,
 				rs.getString("message"),
-				normalizedTriggerOrigin
+				normalizedTriggerOrigin,
+				rs.getString("launch_status"),
+				rs.getObject("worker_pid", Long.class),
+				rs.getObject("worker_exit_code", Integer.class),
+				rs.getString("launch_message"),
+				rs.getString("duplicate_of_trigger_event_id"),
+				rs.getString("claim_id"),
+				rs.getBoolean("active_run_guard_enabled")
 		);
 	}
 
@@ -347,19 +523,15 @@ public class JdbcTriggerEventRegistry implements TriggerEventRegistry {
 		return normalized.isBlank() ? null : normalized;
 	}
 
-	private void pruneOverflow(String jobKey) {
-		List<String> ids = jdbcTemplate.queryForList("""
-				select trigger_event_id
-				from controlplane_trigger_event
-				where job_key = ?
-				order by trigger_event_pk desc
-				""", String.class, jobKey);
-		if (ids.size() <= retentionPerJob) {
-			return;
+	private Long resolveTriggerEventPk(String triggerEventId) {
+		if (normalize(triggerEventId).isBlank()) {
+			return null;
 		}
-		for (String id : ids.subList(retentionPerJob, ids.size())) {
-			jdbcTemplate.update("delete from controlplane_trigger_event where trigger_event_id = ?", id);
-		}
+		return jdbcTemplate.query(
+				"select trigger_event_pk from controlplane_trigger_event where lower(trigger_event_id) = ?",
+				rs -> rs.next() ? rs.getLong(1) : null,
+				normalize(triggerEventId).toLowerCase(Locale.ROOT)
+		);
 	}
 
 	private void initializeSchema() {
@@ -396,6 +568,16 @@ public class JdbcTriggerEventRegistry implements TriggerEventRegistry {
 					trigger_origin varchar(50),
 					schedule_pk bigint,
 					external_origin_key varchar(200),
+					launch_status varchar(20) default 'NOT_STARTED' not null,
+					claim_id varchar(80),
+					active_run_guard_enabled boolean default false not null,
+					worker_pid bigint,
+					launch_started_at timestamp,
+					launch_completed_at timestamp,
+					worker_exit_code int,
+					launch_message varchar(2000),
+					duplicate_of_trigger_event_pk bigint,
+					duplicate_of_trigger_event_id varchar(80),
 					updated_at timestamp,
 					created_by varchar(200),
 					updated_by varchar(200)
@@ -409,6 +591,17 @@ public class JdbcTriggerEventRegistry implements TriggerEventRegistry {
 		ensureColumnExists("controlplane_trigger_event", "updated_at", "timestamp");
 		ensureColumnExists("controlplane_trigger_event", "created_by", "varchar(200)");
 		ensureColumnExists("controlplane_trigger_event", "updated_by", "varchar(200)");
+		ensureColumnExists("controlplane_trigger_event", "launch_status", "varchar(20) default 'NOT_STARTED' not null");
+		ensureColumnExists("controlplane_trigger_event", "claim_id", "varchar(80)");
+		ensureColumnExists("controlplane_trigger_event", "active_run_guard_enabled", "boolean default false not null");
+		ensureColumnExists("controlplane_trigger_event", "worker_pid", "bigint");
+		ensureColumnExists("controlplane_trigger_event", "launch_started_at", "timestamp");
+		ensureColumnExists("controlplane_trigger_event", "launch_completed_at", "timestamp");
+		ensureColumnExists("controlplane_trigger_event", "worker_exit_code", "int");
+		ensureColumnExists("controlplane_trigger_event", "launch_message", "varchar(2000)");
+		ensureColumnExists("controlplane_trigger_event", "duplicate_of_trigger_event_pk", "bigint");
+		ensureColumnExists("controlplane_trigger_event", "duplicate_of_trigger_event_id", "varchar(80)");
+		ensureGeneratedActiveKeyExists();
 		backfillTriggerOrigin();
 		backfillTriggerSourcePk();
 		backfillLaunchedRunPk();
@@ -427,6 +620,33 @@ public class JdbcTriggerEventRegistry implements TriggerEventRegistry {
 				"create index idx_trigger_event_launched_run_pk on controlplane_trigger_event (launched_run_pk, requested_at)");
 		createIndexIfMissing("controlplane_trigger_event", "idx_trigger_event_launched_run_id",
 				"create index idx_trigger_event_launched_run_id on controlplane_trigger_event (launched_run_id, requested_at)");
+		createIndexIfMissing("controlplane_trigger_event", "uk_trigger_event_claim_id",
+				"create unique index uk_trigger_event_claim_id on controlplane_trigger_event (claim_id)"
+						+ (sqlServerDialect ? " where claim_id is not null" : ""));
+		createIndexIfMissing("controlplane_trigger_event", "uk_trigger_event_active_job",
+				"create unique index uk_trigger_event_active_job on controlplane_trigger_event (active_selected_job_key)");
+		createIndexIfMissing("controlplane_trigger_event", "idx_trigger_event_job_launch_time",
+				"create index idx_trigger_event_job_launch_time on controlplane_trigger_event (job_key, launch_started_at)");
+	}
+
+	private void ensureGeneratedActiveKeyExists() {
+		Boolean columnExists = jdbcTemplate.execute((org.springframework.jdbc.core.ConnectionCallback<Boolean>) connection -> {
+			try (java.sql.ResultSet columns = connection.getMetaData().getColumns(connection.getCatalog(), null, null, null)) {
+				while (columns.next()) {
+					if ("controlplane_trigger_event".equalsIgnoreCase(columns.getString("TABLE_NAME"))
+							&& "active_selected_job_key".equalsIgnoreCase(columns.getString("COLUMN_NAME"))) {
+						return true;
+					}
+				}
+				return false;
+			}
+		});
+		if (!Boolean.TRUE.equals(columnExists)) {
+			String definition = sqlServerDialect
+					? "active_selected_job_key as (case when launch_status = 'IN_PROGRESS' and active_run_guard_enabled = 1 then job_key else null end) persisted"
+					: "active_selected_job_key varchar(200) as (case when launch_status = 'IN_PROGRESS' and active_run_guard_enabled = true then job_key else null end)";
+			jdbcTemplate.execute("alter table controlplane_trigger_event add " + definition);
+		}
 	}
 
 	private void createIndexIfMissing(String tableName, String indexName, String createIndexSql) {
@@ -821,6 +1041,11 @@ public class JdbcTriggerEventRegistry implements TriggerEventRegistry {
 		return value == null ? "" : value.trim();
 	}
 
+	private String blankToNull(String value) {
+		String normalized = normalize(value);
+		return normalized.isBlank() ? null : normalized;
+	}
+
 	private String resolveAuditActor(String applicationName) {
 		String normalized = applicationName == null ? "" : applicationName.trim();
 		return normalized.isBlank() ? "spring-etl-engine" : normalized;
@@ -868,5 +1093,3 @@ public class JdbcTriggerEventRegistry implements TriggerEventRegistry {
 	private record LaunchedRunPkBackfillCandidate(Long triggerEventPk, String triggerEventId, String launchedRunId) {
 	}
 }
-
-

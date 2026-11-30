@@ -17,10 +17,13 @@ import org.springframework.test.web.servlet.MockMvc;
 import org.springframework.web.server.ResponseStatusException;
 
 import java.time.LocalDateTime;
+import java.time.Clock;
 import java.time.Instant;
+import java.time.ZoneOffset;
 import java.util.List;
 import java.util.Optional;
 
+import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
@@ -31,6 +34,7 @@ import static org.springframework.test.web.servlet.request.MockMvcRequestBuilder
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.jsonPath;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.status;
 import static org.springframework.http.HttpStatusCode.valueOf;
+import static org.springframework.http.HttpStatus.ACCEPTED;
 
 @WebMvcTest(ScheduleController.class)
 @AutoConfigureMockMvc
@@ -49,6 +53,12 @@ class ScheduleControllerTest {
 
 	@MockitoBean
 	private SelectedJobLaunchService selectedJobLaunchService;
+
+	@Autowired
+	private ScheduleResponseMapper scheduleResponseMapper;
+
+	@Autowired
+	private ScheduleApiLimitPolicy scheduleApiLimitPolicy;
 
 	@Test
 	void listsSchedulesWithDefaultLimit() throws Exception {
@@ -271,15 +281,50 @@ class ScheduleControllerTest {
 		when(triggerEventRegistry.listByScheduleId(eq("sch-1"), eq(5))).thenReturn(List.of(
 				new TriggerEventView("te-1", "customer-load", "ACCEPTED", "manual_operator_request", "operator-ui", Instant.now(), null, "accepted", "SCHEDULE")
 		));
+		when(triggerEventRegistry.recordDuplicateSuppressed(eq("sch-1"), eq("customer-load"), eq("manual_operator_request"),
+				eq("operator-ui"), org.mockito.ArgumentMatchers.anyString(), eq("te-1")))
+				.thenReturn(new TriggerEventView("te-duplicate", "customer-load", "DUPLICATE_SUPPRESSED",
+						"manual_operator_request", "operator-ui", Instant.now(), null, "suppressed", "SCHEDULE"));
 
 		mockMvc.perform(post("/api/v1/schedules/sch-1:trigger-now")
 						.contentType("application/json")
 						.content("{\"reason\":\"manual_operator_request\",\"requestedBy\":\"operator-ui\"}"))
 				.andExpect(status().isAccepted())
 				.andExpect(jsonPath("$.decisionStatus").value("DUPLICATE_SUPPRESSED"))
-				.andExpect(jsonPath("$.triggerEventId").value("te-1"));
+				.andExpect(jsonPath("$.triggerEventId").value("te-duplicate"));
 
 		verify(selectedJobLaunchService, org.mockito.Mockito.never()).launchSelectedJob(org.mockito.ArgumentMatchers.any(), org.mockito.ArgumentMatchers.any(), org.mockito.ArgumentMatchers.any(), org.mockito.ArgumentMatchers.any());
+	}
+
+	@Test
+	void suppressesDuplicateScheduleTriggerWhenDatabaseTimestampRoundsSlightlyIntoFuture() throws Exception {
+		Instant now = Instant.parse("2026-06-24T09:15:00Z");
+		ScheduleController controller = new ScheduleController(
+				scheduleService,
+				triggerEventRegistry,
+				selectedJobLaunchService,
+				scheduleResponseMapper,
+				scheduleApiLimitPolicy,
+				Clock.fixed(now, ZoneOffset.UTC)
+		);
+		when(scheduleService.findByScheduleId(eq("sch-1"))).thenReturn(Optional.of(schedule("sch-1", "daily-customers")));
+		when(triggerEventRegistry.listByScheduleId(eq("sch-1"), eq(5))).thenReturn(List.of(
+				new TriggerEventView("te-rounded", "customer-load", "ACCEPTED", "s3-live-test", "operator-ui",
+						now.plusMillis(500), null, "accepted", "SCHEDULE")
+		));
+		when(triggerEventRegistry.recordDuplicateSuppressed(eq("sch-1"), eq("customer-load"), eq("s3-live-test"),
+				eq("operator-ui"), org.mockito.ArgumentMatchers.anyString(), eq("te-rounded")))
+				.thenReturn(new TriggerEventView("te-rounded-duplicate", "customer-load", "DUPLICATE_SUPPRESSED",
+						"s3-live-test", "operator-ui", now, null, "suppressed", "SCHEDULE"));
+
+		var response = controller.triggerNow("sch-1", new TriggerNowRequest("s3-live-test", "operator-ui"));
+
+		assertEquals(ACCEPTED, response.getStatusCode());
+		assertEquals("DUPLICATE_SUPPRESSED", response.getBody().decisionStatus());
+		assertEquals("te-rounded-duplicate", response.getBody().triggerEventId());
+		verify(selectedJobLaunchService, org.mockito.Mockito.never()).launchSelectedJob(
+				org.mockito.ArgumentMatchers.any(), org.mockito.ArgumentMatchers.any(),
+				org.mockito.ArgumentMatchers.any(), org.mockito.ArgumentMatchers.any());
 	}
 
 	@Test
@@ -322,6 +367,23 @@ class ScheduleControllerTest {
 				.andExpect(jsonPath("$.triggerEventId").value("te-3"));
 
 		verify(selectedJobLaunchService).launchSelectedJob(eq("customer-load"), eq("SCHEDULE"), eq("sch-1"), eq("te-3"));
+	}
+
+	@Test
+	void rejectsManualScheduleTriggerWhenSelectedJobAlreadyHasActiveRun() throws Exception {
+		when(scheduleService.findByScheduleId(eq("sch-1"))).thenReturn(Optional.of(schedule("sch-1", "daily-customers")));
+		when(triggerEventRegistry.listByScheduleId(eq("sch-1"), eq(5))).thenReturn(List.of());
+		when(triggerEventRegistry.recordAcceptedForSchedule(eq("sch-1"), eq("customer-load"), eq("manual_operator_request"), eq("operator-ui"), org.mockito.ArgumentMatchers.anyString()))
+				.thenReturn(new TriggerEventView("te-active-run", "customer-load", "ACCEPTED", "manual_operator_request", "operator-ui", Instant.now(), null, "accepted", "SCHEDULE"));
+		when(selectedJobLaunchService.launchSelectedJob(eq("customer-load"), eq("SCHEDULE"), eq("sch-1"), eq("te-active-run")))
+				.thenReturn(new SelectedJobLaunchService.LaunchResult(false, "An active run exists.", "ALREADY_RUNNING"));
+
+		mockMvc.perform(post("/api/v1/schedules/sch-1:trigger-now")
+						.contentType("application/json")
+						.content("{\"reason\":\"manual_operator_request\",\"requestedBy\":\"operator-ui\"}"))
+				.andExpect(status().isConflict())
+				.andExpect(jsonPath("$.decisionStatus").value("ALREADY_RUNNING"))
+				.andExpect(jsonPath("$.triggerEventId").value("te-active-run"));
 	}
 
 	private ScheduleView schedule(String id, String key) {

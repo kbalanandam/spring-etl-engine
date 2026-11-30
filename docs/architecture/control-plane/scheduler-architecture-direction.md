@@ -146,7 +146,38 @@ Current scheduler behavior now exposes explicit policy knobs with default-safe v
   - `CATCH_UP_ONCE`: evaluate one latest due instant since watermark
   - `CATCH_UP_ALL`: evaluate all due instants since watermark within bounded catch-up iterations
 
-This baseline intentionally governs due-instant evaluation only. It does not yet enforce run-state overlap rules such as "skip when previous run is still active".
+This shipped baseline governs due-instant evaluation only. The `1.11.0` S3 follow-on adds a separate selected-job active-run policy so due-instant draining and in-flight job arbitration are not conflated.
+
+### S3 selected-job active-run governance (`1.11.0`)
+
+- `controlplane.job-launch.active-run-policy=SKIP_IF_RUNNING|ALLOW` applies across control-plane scheduled and manual trigger paths; `SKIP_IF_RUNNING` is the safe default.
+- The normalized selected job key is the arbitration key, irrespective of schedule identity or trigger origin.
+- Claim acquisition must be atomic across control-plane instances using the shared control-plane persistence store. A local in-memory implementation is only process-local and does not provide multi-instance coordination.
+- Scheduled conflicts are consumed and recorded as `SKIPPED_OVERLAP`; manual trigger-now conflicts are rejected and recorded as `ALREADY_RUNNING`. Neither is queued.
+- Claims are released after worker process completion or launch failure. A claim left by an unknown worker outcome is fail-closed and requires explicit operator recovery; do not clear it by timeout.
+- Only control-plane launches sharing the claim store are coordinated. Direct selected-job runs and external launchers remain first-class, but are outside this guard unless they publish matching run state.
+- This policy does not alter `overlap-policy`, missed-run policy, worker execution semantics, or F1's `rerun-from-start` boundary.
+
+### Shipped S3 launch-attempt flow
+
+The following is the current default `SKIP_IF_RUNNING` path. Earlier diagrams in this document remain future-direction models.
+
+```mermaid
+flowchart TD
+    A[Manual or scheduled request] --> B[Persist trigger event]
+    B --> C{Duplicate request?}
+    C -- Yes --> D[Persist DUPLICATE_SUPPRESSED / NOT_STARTED linked to original]
+    C -- No --> E{Selected-job claim available?}
+    E -- No --> F{Request origin?}
+    F -- Scheduled --> G[Persist SKIPPED_OVERLAP / BLOCKED; consume due instant]
+    F -- Manual --> H[Persist ALREADY_RUNNING / BLOCKED; reject request]
+    E -- Yes --> I[Atomically claim selected job and start worker]
+    I --> J{Worker completion observed?}
+    J -- Yes --> K[Persist SUCCEEDED or FAILED and release claim]
+    J -- No --> L[Keep IN_PROGRESS claim across control-plane restart]
+    L --> M[Operator confirms worker stopped]
+    M --> N[Persist recovery event; mark attempt ABORTED]
+```
 
 ## Dependency guardrails
 
@@ -200,4 +231,3 @@ Those APIs can support UI screens later without making the UI itself the archite
 - [`../../product/backlog-items/scheduler/S3-overlap-policy-missed-run-handling-and-trigger-audit-trail.md`](../../product/backlog-items/scheduler/S3-overlap-policy-missed-run-handling-and-trigger-audit-trail.md)
 - [`../../product/backlog-items/scheduler/S4-control-plane-operational-data-model.md`](../../product/backlog-items/scheduler/S4-control-plane-operational-data-model.md)
 - [`../../product/backlog-items/etl-core/F1-restart-semantics-per-execution-mode.md`](../../product/backlog-items/etl-core/F1-restart-semantics-per-execution-mode.md)
-

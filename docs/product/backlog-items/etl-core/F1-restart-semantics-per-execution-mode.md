@@ -167,9 +167,11 @@ Preconditions before any future resume-execution design starts:
 
 #### Verification and handoff
 
-- [ ] link focused F1 continuation tests/evidence to this page as they are added
+- [x] link focused F1 continuation tests/evidence to this page as they are added
 - [x] update `product-backlog.md` notes when D1/D2/D3 are closed
-- [ ] confirm docs/backlog/changelog consistency before opening resume-execution design work
+- [x] confirm F1 docs and backlog consistency before downstream scheduler-governance work
+
+Focused regression evidence: `mvn --batch-mode --no-transfer-progress "-Dtest=JobRecoveryPolicyTest,JobRuntimeDescriptorTest,JobRuntimeDescriptorAssemblerTest,ConfigLoaderJobConfigTest,InMemoryRunSummaryRegistryTest,JdbcRunSummaryRegistryTest,RunSummaryReadModelServiceTest,RunSummaryControllerTest,ControlPlaneApiLauncherIntegrationTest" test` passed 9 suites / 197 tests with 0 failures, 0 errors, and 0 skipped. The changelog entry remains deferred until the implementation PR merges, per [`release-planning-and-delivery-control.md`](../../release-planning-and-delivery-control.md).
 
 ## Operator / runtime impact
 
@@ -223,5 +225,4 @@ D2 resume-eligibility rules freeze completed: `runMode` and `recoveryPolicy` now
 
 D3 idempotent rerun boundary freeze completed: file, relational, and mixed-handoff target patterns now have one explicit rerun-safety classification, and scheduler/control-plane follow-on work remains downstream of those rerun-only boundaries.
 
-Priority sequencing update: `F1` continuation work is the active near-term lane; portability implementation under `Epic R` remains parked after the current docs-freeze anchors.
-
+F1 closure: D1/D2/D3, the rerun-only execution boundary, and focused regression evidence are complete. S3 may proceed while preserving `resumeSupported=false`; checkpoint-resume execution remains future-gated.

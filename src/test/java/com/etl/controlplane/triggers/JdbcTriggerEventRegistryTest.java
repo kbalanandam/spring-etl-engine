@@ -107,6 +107,61 @@ class JdbcTriggerEventRegistryTest {
 	}
 
 	@Test
+	void updatesPersistedDecisionStatusAndMessage() {
+		JdbcTemplate jdbcTemplate = new JdbcTemplate(inMemoryDataSource());
+		JdbcTriggerEventRegistry registry = new JdbcTriggerEventRegistry(jdbcTemplate, 10);
+		TriggerEventView event = registry.recordAcceptedForSchedule("sch-1", "customer-load", "schedule_tick", "scheduler", "accepted");
+
+		assertTrue(registry.updateDecision(event.triggerEventId(), "SKIPPED_OVERLAP", "blocked by active run"));
+
+		TriggerEventView persisted = registry.listByJobKey("customer-load", 10).get(0);
+		assertEquals("SKIPPED_OVERLAP", persisted.decisionStatus());
+		assertEquals("blocked by active run", persisted.message());
+	}
+
+	@Test
+	void retainsDuplicateSuppressionAsSeparateEventLinkedToOriginal() {
+		JdbcTemplate jdbcTemplate = new JdbcTemplate(inMemoryDataSource());
+		JdbcTriggerEventRegistry registry = new JdbcTriggerEventRegistry(jdbcTemplate, 1);
+		TriggerEventView original = registry.recordAccepted("customer-load", "manual", "operator", "accepted");
+
+		TriggerEventView duplicate = registry.recordDuplicateSuppressed(null, "customer-load", "manual", "operator",
+				"suppressed duplicate", original.triggerEventId());
+		List<TriggerEventView> events = registry.listByJobKey("customer-load", 10);
+
+		assertEquals(2, events.size());
+		assertEquals("DUPLICATE_SUPPRESSED", events.get(0).decisionStatus());
+		assertEquals("NOT_STARTED", events.get(0).launchStatus());
+		assertEquals(original.triggerEventId(), events.get(0).duplicateOfTriggerEventId());
+		assertEquals(duplicate.triggerEventId(), events.get(0).triggerEventId());
+	}
+
+	@Test
+	void usesTriggerEventRowsForAtomicActiveRunClaimsAndLifecycle() {
+		JdbcTemplate jdbcTemplate = new JdbcTemplate(inMemoryDataSource());
+		JdbcTriggerEventRegistry firstRegistry = new JdbcTriggerEventRegistry(jdbcTemplate, 10);
+		JdbcTriggerEventRegistry secondRegistry = new JdbcTriggerEventRegistry(jdbcTemplate, 10);
+		TriggerEventView first = firstRegistry.recordAccepted("customer-load", "manual", "operator", "first");
+		TriggerEventView overlapping = firstRegistry.recordAccepted("customer-load", "schedule", "scheduler", "second");
+		TriggerEventView next = firstRegistry.recordAccepted("customer-load", "manual", "operator", "next");
+
+		assertTrue(firstRegistry.tryAcquire("customer-load", first.triggerEventId(), "claim-1", java.time.Instant.now(), true));
+		assertFalse(secondRegistry.tryAcquire("customer-load", overlapping.triggerEventId(), "claim-2", java.time.Instant.now(), true));
+		assertEquals(first.triggerEventId(), secondRegistry.findActive("customer-load").orElseThrow().triggerEventId());
+		assertTrue(secondRegistry.recordLaunchBlocked("customer-load", overlapping.triggerEventId(),
+				"SKIPPED_OVERLAP", java.time.Instant.now(), "active run"));
+		assertTrue(firstRegistry.finishLaunch(first.triggerEventId(), "claim-1", TriggerEventRegistry.LaunchStatus.SUCCEEDED,
+				0, "completed", "test"));
+
+		assertTrue(secondRegistry.tryAcquire("customer-load", next.triggerEventId(), "claim-3", java.time.Instant.now(), true));
+		List<TriggerEventView> events = firstRegistry.listByJobKey("customer-load", 10);
+		assertEquals("IN_PROGRESS", events.get(0).launchStatus());
+		assertEquals("BLOCKED", events.get(1).launchStatus());
+		assertEquals("SUCCEEDED", events.get(2).launchStatus());
+		assertEquals("SKIPPED_OVERLAP", events.get(1).decisionStatus());
+	}
+
+	@Test
 	void stampsAuditActorFromApplicationName() {
 		JdbcTemplate jdbcTemplate = new JdbcTemplate(inMemoryDataSource());
 		JdbcTriggerEventRegistry registry = new JdbcTriggerEventRegistry(jdbcTemplate, 10, "mysql", "controlplane-audit-test");
@@ -203,7 +258,7 @@ class JdbcTriggerEventRegistryTest {
 	}
 
 	@Test
-	void enforcesRetentionPerJob() throws Exception {
+	void retainsAllEventsBeyondConfiguredLegacyRetentionLimit() throws Exception {
 		JdbcTriggerEventRegistry registry = new JdbcTriggerEventRegistry(new JdbcTemplate(inMemoryDataSource()), 2);
 		registry.recordAccepted("customer-load", "reason-a", "user-a", "first");
 		Thread.sleep(5L);
@@ -212,9 +267,10 @@ class JdbcTriggerEventRegistryTest {
 		registry.recordAccepted("customer-load", "reason-c", "user-c", "third");
 
 		List<TriggerEventView> events = registry.listByJobKey("customer-load", 10);
-		assertEquals(2, events.size());
+		assertEquals(3, events.size());
 		assertEquals("reason-c", events.get(0).reason());
 		assertEquals("reason-b", events.get(1).reason());
+		assertEquals("reason-a", events.get(2).reason());
 	}
 
 	@Test
@@ -701,6 +757,3 @@ class JdbcTriggerEventRegistryTest {
 		return dataSource;
 	}
 }
-
-
-

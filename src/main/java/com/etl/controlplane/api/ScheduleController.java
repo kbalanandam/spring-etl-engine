@@ -7,6 +7,7 @@ import com.etl.controlplane.triggers.TriggerEventRegistry;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import org.springframework.beans.factory.annotation.Autowired;
+import org.springframework.http.HttpStatus;
 import org.springframework.http.ResponseEntity;
 import org.springframework.web.bind.annotation.GetMapping;
 import org.springframework.web.bind.annotation.PathVariable;
@@ -29,6 +30,8 @@ public class ScheduleController {
 	private static final int RECENT_TRIGGER_SCAN_LIMIT = 5;
 	private static final int DEFAULT_PAGE = 0;
 	private static final Duration MANUAL_TRIGGER_DUPLICATE_SUPPRESSION_WINDOW = Duration.ofSeconds(5);
+	// MySQL TIMESTAMP columns without fractional precision can round up by less than one second.
+	private static final Duration DUPLICATE_REQUEST_FUTURE_TIMESTAMP_TOLERANCE = Duration.ofSeconds(1);
 
 	private final ScheduleService scheduleService;
 	private final TriggerEventRegistry triggerEventRegistry;
@@ -157,14 +160,14 @@ public class ScheduleController {
 					var recentEvents = triggerEventRegistry.listByScheduleId(schedule.scheduleId(), RECENT_TRIGGER_SCAN_LIMIT);
 
 					var recentDuplicate = recentEvents.stream()
-							.filter(event -> "ACCEPTED".equalsIgnoreCase(event.decisionStatus()))
+							.filter(event -> !"DUPLICATE_SUPPRESSED".equalsIgnoreCase(event.decisionStatus()))
 							.filter(event -> reason.equals(event.reason()))
 							.filter(event -> requestedBy.equals(event.requestedBy()))
 							.filter(event -> event.requestedAt() != null)
 							.filter(event -> isWithinDuplicateSuppressionWindow(event.requestedAt(), now))
 							.findFirst();
 					boolean hasFutureDatedMatch = recentEvents.stream()
-							.filter(event -> "ACCEPTED".equalsIgnoreCase(event.decisionStatus()))
+							.filter(event -> !"DUPLICATE_SUPPRESSED".equalsIgnoreCase(event.decisionStatus()))
 							.filter(event -> reason.equals(event.reason()))
 							.filter(event -> requestedBy.equals(event.requestedBy()))
 							.filter(event -> event.requestedAt() != null)
@@ -172,18 +175,39 @@ public class ScheduleController {
 					if (recentDuplicate.isPresent()) {
 						var duplicate = recentDuplicate.get();
 						String message = "Duplicate trigger request suppressed because a recent accepted schedule trigger already exists for this schedule and operator.";
+						com.etl.controlplane.triggers.TriggerEventView suppressedEvent;
+						try {
+							suppressedEvent = triggerEventRegistry.recordDuplicateSuppressed(
+									schedule.scheduleId(), schedule.selectedJobKey(), reason, requestedBy, message, duplicate.triggerEventId());
+						} catch (RuntimeException ex) {
+							log.error("CONTROLPLANE_TRIGGER event=duplicate_event_record_failed scope=SCHEDULE scheduleId={} jobKey={} message={}",
+									schedule.scheduleId(), schedule.selectedJobKey(), ex.getMessage(), ex);
+							return ResponseEntity.status(HttpStatus.SERVICE_UNAVAILABLE).body(new TriggerNowDecisionResponse(
+									schedule.selectedJobKey(), "TRIGGER_EVENT_UNAVAILABLE",
+									"Duplicate trigger request was not recorded because trigger-event storage is unavailable.", null));
+						}
 						log.info("CONTROLPLANE_TRIGGER event=trigger_now_duplicate_suppressed scope=SCHEDULE scheduleId={} jobKey={} reason={} requestedBy={} triggerEventId={}",
-								schedule.scheduleId(), schedule.selectedJobKey(), reason, requestedBy, duplicate.triggerEventId());
+								schedule.scheduleId(), schedule.selectedJobKey(), reason, requestedBy, suppressedEvent.triggerEventId());
 						return ResponseEntity.accepted().body(new TriggerNowDecisionResponse(
 								schedule.selectedJobKey(),
 								"DUPLICATE_SUPPRESSED",
 								message,
-								duplicate.triggerEventId()
+								suppressedEvent.triggerEventId()
 						));
 					}
 
 					String message = "Schedule trigger request accepted for scheduleId='" + schedule.scheduleId() + "' reason='" + reason + "' requestedBy='" + requestedBy + "'.";
-					var triggerEvent = triggerEventRegistry.recordAcceptedForSchedule(schedule.scheduleId(), schedule.selectedJobKey(), reason, requestedBy, message);
+					com.etl.controlplane.triggers.TriggerEventView triggerEvent;
+					try {
+						triggerEvent = triggerEventRegistry.recordAcceptedForSchedule(
+								schedule.scheduleId(), schedule.selectedJobKey(), reason, requestedBy, message);
+					} catch (RuntimeException ex) {
+						log.error("CONTROLPLANE_TRIGGER event=trigger_event_record_failed scope=SCHEDULE scheduleId={} jobKey={} message={}",
+								schedule.scheduleId(), schedule.selectedJobKey(), ex.getMessage(), ex);
+						return ResponseEntity.status(HttpStatus.SERVICE_UNAVAILABLE).body(new TriggerNowDecisionResponse(
+								schedule.selectedJobKey(), "TRIGGER_EVENT_UNAVAILABLE",
+								"Trigger request was not launched because its audit event could not be recorded.", null));
+					}
 					SelectedJobLaunchService.LaunchResult launchResult = selectedJobLaunchService.launchSelectedJob(
 							schedule.selectedJobKey(),
 							"SCHEDULE",
@@ -201,10 +225,14 @@ public class ScheduleController {
 					if (hasFutureDatedMatch) {
 						responseMessage += " A recent accepted trigger for this schedule/operator has a future requestedAt timestamp; recent-trigger ordering may place that event ahead until clocks align.";
 					}
-					String decisionStatus = launchResult.started() ? "ACCEPTED" : "LAUNCH_SKIPPED";
-					return ResponseEntity.accepted().body(new TriggerNowDecisionResponse(
+					HttpStatus responseStatus = "ALREADY_RUNNING".equals(launchResult.decisionStatus())
+							? HttpStatus.CONFLICT
+							: "LAUNCH_GUARD_UNAVAILABLE".equals(launchResult.decisionStatus())
+									? HttpStatus.SERVICE_UNAVAILABLE
+									: HttpStatus.ACCEPTED;
+					return ResponseEntity.status(responseStatus).body(new TriggerNowDecisionResponse(
 							schedule.selectedJobKey(),
-							decisionStatus,
+							launchResult.decisionStatus(),
 							responseMessage,
 							triggerEvent.triggerEventId()
 					));
@@ -242,7 +270,7 @@ public class ScheduleController {
 	private boolean isWithinDuplicateSuppressionWindow(Instant requestedAt, Instant now) {
 		Duration age = Duration.between(requestedAt, now);
 		if (age.isNegative()) {
-			return false;
+			return age.abs().compareTo(DUPLICATE_REQUEST_FUTURE_TIMESTAMP_TOLERANCE) <= 0;
 		}
 		return age.compareTo(MANUAL_TRIGGER_DUPLICATE_SUPPRESSION_WINDOW) < 0;
 	}

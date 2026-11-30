@@ -19,9 +19,11 @@ export function createAppJobDetailHelpers(options = {}) {
       : valueOrDash(item?.requestedAt);
     const origin = formatTriggerOriginToken(item?.triggerOrigin);
     const decision = valueOrDash(item?.decisionStatus);
+    const launchStatus = valueOrDash(item?.launchStatus);
     const reason = valueOrDash(item?.reason);
     const requestedBy = valueOrDash(item?.requestedBy);
     const triggerEventId = valueOrDash(item?.triggerEventId);
+    const duplicateOfTriggerEventId = valueOrDash(item?.duplicateOfTriggerEventId);
     const launchedRunId = String(item?.launchedRunId || "").trim();
     const message = String(item?.message || "").trim();
 
@@ -36,9 +38,20 @@ export function createAppJobDetailHelpers(options = {}) {
     decisionChip.textContent = decision;
 
     const metadata = document.createElement("span");
-    metadata.textContent = `${requestedAt} | origin=${origin} | reason=${reason} | requestedBy=${requestedBy} | triggerEventId=${triggerEventId} | launchedRunId=`;
+    metadata.textContent = `${requestedAt} | origin=${origin} | reason=${reason} | requestedBy=${requestedBy} | triggerEventId=${triggerEventId} | duplicateOf=${duplicateOfTriggerEventId} | launchedRunId=`;
 
     line.appendChild(decisionChip);
+    line.appendChild(document.createTextNode(" "));
+    const launchChip = document.createElement("span");
+    launchChip.className = "decision-chip";
+    const launchToken = String(item?.launchStatus || "").trim().toUpperCase();
+    if (launchToken === "SUCCEEDED") {
+      launchChip.classList.add("decision-chip-success");
+    } else if (launchToken === "FAILED" || launchToken === "BLOCKED" || launchToken === "ABORTED") {
+      launchChip.classList.add("decision-chip-error");
+    }
+    launchChip.textContent = `Launch: ${launchStatus}`;
+    line.appendChild(launchChip);
     line.appendChild(document.createTextNode(" "));
     line.appendChild(metadata);
 
@@ -65,6 +78,10 @@ export function createAppJobDetailHelpers(options = {}) {
 
     if (message !== "") {
       line.title = message;
+    }
+    const launchMessage = String(item?.launchMessage || "").trim();
+    if (launchMessage !== "") {
+      line.title = [line.title, launchMessage].filter(Boolean).join(" | ");
     }
 
     return line;
@@ -101,5 +118,3 @@ export function createAppJobDetailHelpers(options = {}) {
     renderJobTriggerEvents,
   };
 }
-
-

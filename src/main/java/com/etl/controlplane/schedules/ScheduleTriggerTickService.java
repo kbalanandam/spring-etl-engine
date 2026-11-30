@@ -211,9 +211,13 @@ public class ScheduleTriggerTickService {
 
 	private void launchScheduledJob(ScheduleView schedule, ZonedDateTime dueAt, String triggerEventId) {
 		if (!launchEnabled) {
+			recordLaunchBlocked(schedule.selectedJobKey(), triggerEventId, "LAUNCH_DISABLED",
+					"Scheduled worker launch is disabled by controlplane.scheduler.launch-enabled=false.");
 			return;
 		}
 		if (selectedJobLaunchService == null) {
+			recordLaunchBlocked(schedule.selectedJobKey(), triggerEventId, "LAUNCHER_UNAVAILABLE",
+					"Scheduled worker launch was skipped because the selected-job launcher is unavailable.");
 			log.warn("SCHEDULE_TICK event=schedule_launch_skipped scheduleId={} selectedJobKey={} dueAt={} reason=launcher_unavailable",
 					schedule.scheduleId(), schedule.selectedJobKey(), dueAt);
 			return;
@@ -221,18 +225,26 @@ public class ScheduleTriggerTickService {
 
 		String selectedJobKey = normalize(schedule.selectedJobKey()).toLowerCase();
 		if (selectedJobKey.isBlank()) {
+			recordLaunchBlocked(schedule.selectedJobKey(), triggerEventId, "SELECTED_JOB_KEY_MISSING",
+					"Scheduled worker launch was skipped because selectedJobKey is blank.");
 			log.warn("SCHEDULE_TICK event=schedule_launch_skipped scheduleId={} reason=missing_selected_job_key", schedule.scheduleId());
 			return;
 		}
 
-		SelectedJobLaunchService.LaunchResult launchResult = selectedJobLaunchService.launchSelectedJob(
+		SelectedJobLaunchService.LaunchResult launchResult = selectedJobLaunchService.launchScheduledOccurrence(
 				selectedJobKey,
-				"SCHEDULE",
 				schedule.scheduleId(),
 				triggerEventId);
 		if (!launchResult.started()) {
 			log.warn("SCHEDULE_TICK event=schedule_launch_skipped scheduleId={} selectedJobKey={} dueAt={} reason={}",
 					schedule.scheduleId(), selectedJobKey, dueAt, launchResult.message());
+		}
+	}
+
+	private void recordLaunchBlocked(String selectedJobKey, String triggerEventId, String decisionStatus, String message) {
+		if (!triggerEventRegistry.recordLaunchBlocked(selectedJobKey, triggerEventId, decisionStatus, clock.instant(), message)) {
+			log.error("SCHEDULE_TICK event=trigger_event_status_update_failed selectedJobKey={} triggerEventId={} decisionStatus={}",
+					selectedJobKey, triggerEventId, decisionStatus);
 		}
 	}
 
@@ -363,5 +375,3 @@ public class ScheduleTriggerTickService {
 		}
 	}
 }
-
-

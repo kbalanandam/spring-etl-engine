@@ -33,6 +33,8 @@ public class JobBundleController {
 	private static final int DEFAULT_PAGE = 0;
 	private static final int RECENT_TRIGGER_SCAN_LIMIT = 5;
 	private static final Duration MANUAL_TRIGGER_DUPLICATE_SUPPRESSION_WINDOW = Duration.ofSeconds(5);
+	// MySQL TIMESTAMP columns without fractional precision can round up by less than one second.
+	private static final Duration DUPLICATE_REQUEST_FUTURE_TIMESTAMP_TOLERANCE = Duration.ofSeconds(1);
 
 	private final JobBundleReadModelService jobBundleReadModelService;
 	private final RunSummaryReadModelService runSummaryReadModelService;
@@ -153,14 +155,14 @@ public class JobBundleController {
 		}
 
 		var recentDuplicate = recentEvents.stream()
-				.filter(event -> "ACCEPTED".equalsIgnoreCase(event.decisionStatus()))
+				.filter(event -> !"DUPLICATE_SUPPRESSED".equalsIgnoreCase(event.decisionStatus()))
 				.filter(event -> reason.equals(event.reason()))
 				.filter(event -> requestedBy.equals(event.requestedBy()))
 				.filter(event -> event.requestedAt() != null)
 				.filter(event -> isWithinDuplicateSuppressionWindow(event.requestedAt(), now))
 				.findFirst();
 		boolean hasFutureDatedMatch = recentEvents.stream()
-				.filter(event -> "ACCEPTED".equalsIgnoreCase(event.decisionStatus()))
+				.filter(event -> !"DUPLICATE_SUPPRESSED".equalsIgnoreCase(event.decisionStatus()))
 				.filter(event -> reason.equals(event.reason()))
 				.filter(event -> requestedBy.equals(event.requestedBy()))
 				.filter(event -> event.requestedAt() != null)
@@ -168,13 +170,15 @@ public class JobBundleController {
 		if (recentDuplicate.isPresent()) {
 			var duplicate = recentDuplicate.get();
 			String message = "Duplicate trigger request suppressed because a recent accepted manual trigger already exists for this job and operator.";
+			var suppressedEvent = triggerEventRegistry.recordDuplicateSuppressed(
+					null, jobKey, reason, requestedBy, message, duplicate.triggerEventId());
 			log.info("CONTROLPLANE_TRIGGER event=trigger_now_duplicate_suppressed scope=JOB jobKey={} reason={} requestedBy={} triggerEventId={}",
-					jobKey, reason, requestedBy, duplicate.triggerEventId());
+					jobKey, reason, requestedBy, suppressedEvent.triggerEventId());
 			return ResponseEntity.status(HttpStatus.ACCEPTED).body(new TriggerNowDecisionResponse(
 					jobKey,
 					"DUPLICATE_SUPPRESSED",
 					message,
-					duplicate.triggerEventId()
+					suppressedEvent.triggerEventId()
 			));
 		}
 
@@ -183,34 +187,73 @@ public class JobBundleController {
 		try {
 			triggerEvent = triggerEventRegistry.recordAccepted(jobKey, reason, requestedBy, message);
 		} catch (RuntimeException ex) {
-			log.warn("CONTROLPLANE_TRIGGER event=trigger_registry_record_failed scope=JOB jobKey={} reason={} requestedBy={} message={}",
-					jobKey, reason, requestedBy, ex.getMessage());
+			log.error("CONTROLPLANE_TRIGGER event=trigger_registry_record_failed scope=JOB jobKey={} reason={} requestedBy={} message={}",
+					jobKey, reason, requestedBy, ex.getMessage(), ex);
+			return ResponseEntity.status(HttpStatus.SERVICE_UNAVAILABLE).body(new TriggerNowDecisionResponse(
+					jobKey,
+					"TRIGGER_EVENT_UNAVAILABLE",
+					"Trigger request was not launched because its audit event could not be recorded.",
+					null));
 		}
 		SelectedJobLaunchService.LaunchResult launchResult = selectedJobLaunchService.launchSelectedJob(
 				jobKey,
 				"MANUAL",
 				null,
-				triggerEvent == null ? null : triggerEvent.triggerEventId());
+				triggerEvent.triggerEventId());
 		log.info("CONTROLPLANE_TRIGGER event=trigger_now_accepted scope=JOB jobKey={} reason={} requestedBy={} triggerEventId={} launchStarted={} launchMessage={}",
 				jobKey,
 				reason,
 				requestedBy,
-				triggerEvent == null ? "n/a" : triggerEvent.triggerEventId(),
+				triggerEvent.triggerEventId(),
 				launchResult.started(),
 				launchResult.message());
-		String responseMessage = triggerEvent == null
-				? message + " Trigger event persistence unavailable; continuing with direct launch path. " + launchResult.message()
-				: message + " " + launchResult.message();
+		String responseMessage = message + " " + launchResult.message();
 		if (hasFutureDatedMatch) {
 			responseMessage += " A recent accepted trigger for this job/operator has a future requestedAt timestamp; recent-trigger ordering may place that event ahead until clocks align.";
 		}
-		String decisionStatus = launchResult.started() ? "ACCEPTED" : "LAUNCH_SKIPPED";
-		return ResponseEntity.status(HttpStatus.ACCEPTED).body(new TriggerNowDecisionResponse(
+		HttpStatus responseStatus = responseStatus(launchResult.decisionStatus());
+		return ResponseEntity.status(responseStatus).body(new TriggerNowDecisionResponse(
 				jobKey,
-				decisionStatus,
+				launchResult.decisionStatus(),
 				responseMessage,
-				triggerEvent == null ? null : triggerEvent.triggerEventId()
+				triggerEvent.triggerEventId()
 		));
+	}
+
+	@PostMapping("/{jobKey}:release-active-run")
+	public ResponseEntity<TriggerNowDecisionResponse> releaseActiveRun(
+			@PathVariable String jobKey,
+			@RequestBody(required = false) ActiveRunReleaseRequest request) {
+		if (request == null || !request.workerStopped()
+				|| request.reason() == null || request.reason().isBlank()
+				|| request.requestedBy() == null || request.requestedBy().isBlank()) {
+			return ResponseEntity.badRequest().body(new TriggerNowDecisionResponse(
+					jobKey,
+					"INVALID_RECOVERY_REQUEST",
+					"Provide requestedBy, a reason, and workerStopped=true after confirming the worker is no longer running.",
+					null
+			));
+		}
+		if (jobBundleReadModelService.findBundle(jobKey).isEmpty()) {
+			return ResponseEntity.notFound().build();
+		}
+		SelectedJobLaunchService.ActiveRunReleaseResult result = selectedJobLaunchService.releaseActiveRun(
+				jobKey,
+				request.requestedBy(),
+				request.reason(),
+				request.workerStopped());
+		return ResponseEntity.status(result.released() ? HttpStatus.OK : HttpStatus.CONFLICT)
+				.body(new TriggerNowDecisionResponse(jobKey, result.decisionStatus(), result.message(), result.triggerEventId()));
+	}
+
+	private HttpStatus responseStatus(String decisionStatus) {
+		if ("ALREADY_RUNNING".equals(decisionStatus)) {
+			return HttpStatus.CONFLICT;
+		}
+		if ("LAUNCH_GUARD_UNAVAILABLE".equals(decisionStatus)) {
+			return HttpStatus.SERVICE_UNAVAILABLE;
+		}
+		return HttpStatus.ACCEPTED;
 	}
 
 	private int clampLimit(Integer requestedLimit, int defaultLimit, int maxLimit) {
@@ -238,9 +281,8 @@ public class JobBundleController {
 	private boolean isWithinDuplicateSuppressionWindow(Instant requestedAt, Instant now) {
 		Duration age = Duration.between(requestedAt, now);
 		if (age.isNegative()) {
-			return false;
+			return age.abs().compareTo(DUPLICATE_REQUEST_FUTURE_TIMESTAMP_TOLERANCE) <= 0;
 		}
 		return age.compareTo(MANUAL_TRIGGER_DUPLICATE_SUPPRESSION_WINDOW) < 0;
 	}
 }
-

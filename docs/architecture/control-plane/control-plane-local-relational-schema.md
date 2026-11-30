@@ -14,6 +14,7 @@ It translates the conceptual retained operational data model into a practical My
 - The shipped `controlplane` profile now defaults to MySQL datasource properties (env-overridable), and worker launches in this profile are aligned to the same MySQL URL/credentials so trigger, run, and batch metadata stay linkable in one relational database.
 - The `controlplane` profile now exposes a canonical vendor token contract (`controlplane.db.vendor=${CONTROLPLANE_DB_VENDOR:mysql}`) with vendor-neutral datasource keys (`controlplane.db.url|username|password|driver-class-name`), so MySQL and SQL Server lanes can be selected without rewriting property names.
 - The `controlplane` profile now enables Flyway migration/versioning with vendor-scoped paths (`src/main/resources/db/migration/controlplane/mysql|mssql`) and `baselineOnMigrate=true` so existing non-empty schemas can adopt deterministic migration history without implicit runtime schema rewrites.
+- S3 adds the durable selected-job launch lifecycle fields and active-run uniqueness constraint directly to `controlplane_trigger_event` in migration V2 for MySQL and SQL Server. Unresolved claims are retained across control-plane restarts and are only cleared by worker completion or an explicitly audited operator recovery action.
 - The repo-owned MySQL bootstrap path now provisions both retained `controlplane_*` tables and Spring Batch `BATCH_*` metadata tables into one selected database so control-plane step/artifact projections can read worker batch metadata without cross-database assumptions.
 - Bootstrap scripts are schema-first and seed-first only: they create/align baseline tables, indexes, and sequence floors, but they do not run legacy row repair or `COALESCE`/`ISNULL(MAX(...))` data patching during initial bootstrap.
 - SQLite-first contracts are now historical-only context; active control-plane startup defaults and CI direction target supported relational lanes.
@@ -105,6 +106,12 @@ This ER view is the lightweight scheduler-facing artifact for storage-alignment 
 - Trigger-event schedule linkage is now hard-aligned to `controlplane_trigger_event.schedule_pk`; the legacy `controlplane_trigger_event.schedule_id` bridge column is no longer part of the active schema contract.
 - Trigger-source categorization now lives on `controlplane_trigger_event.trigger_source_pk`; when EVENT-style sources need per-origin detail, the active schema carries that through `external_origin_key` instead of dedicated per-source columns.
 - The active relational authority remains PK-first: `controlplane_run_record.trigger_event_pk` is the canonical trigger-to-run linkage, and downstream retained-history rows continue to attach through `controlplane_run_record.run_record_pk`.
+- `controlplane_trigger_event` is the authoritative trigger and launch-attempt ledger. It records every request, including duplicate-suppressed and overlap-blocked requests, and retains separate `decision_status` and `launch_status` values.
+- A trigger event's lifecycle is `NOT_STARTED -> IN_PROGRESS -> SUCCEEDED|FAILED|ABORTED`; requests that cannot launch transition to `BLOCKED`. `claim_id`, process ID, start/completion times, exit code, and outcome details are stored on the same row.
+- Only `IN_PROGRESS` events with `active_run_guard_enabled=true` populate the generated `active_selected_job_key`; its unique index provides atomic selected-job arbitration. MySQL uses a unique index that permits multiple nulls, while SQL Server uses a filtered unique index. Terminal and blocked events remain in history without occupying the active slot.
+- Duplicate-suppressed requests get their own `trigger_event_pk` and reference the original event through nullable `duplicate_of_trigger_event_pk` (`ON DELETE SET NULL`); they use `decision_status=DUPLICATE_SUPPRESSED` and `launch_status=NOT_STARTED`.
+- For fresh development databases, Flyway V2 creates the complete trigger-event launch ledger in place. The former development-only `controlplane_job_launch_guard` table is not part of the active schema; reset disposable databases when adopting the squashed V2 migration.
+- Trigger-event history is no longer pruned by an application-side per-job cap. Retention and archival are operational database policies; active events must not be deleted.
 - `controlplane_trigger_event.trigger_event_id` (UUID-style external identity) remains valuable for API/UI/log correlation, but should not compete with PK linkage when `trigger_event_pk` is available.
 - Forward projection and startup/restart backfill should apply one shared reconciliation contract: fill missing linkage sides deterministically, and treat conflicting `trigger_event_pk`/`trigger_event_id` pairs as explicit integrity conflicts (warn/quarantine/fail-fast by policy) rather than silent overwrite.
 - `controlplane_run_summary` now follows the same additive surrogate direction as the rest of retained history: `run_summary_pk` is the control-plane row identity, `run_record_pk` is the preferred internal link to the parent run row, and `job_execution_id` remains a Spring Batch bridge attribute for audit correlation.
@@ -165,6 +172,16 @@ erDiagram
         string trigger_origin
         bigint schedule_pk FK
         string decision_status
+        string launch_status
+        string claim_id UK
+        boolean active_run_guard_enabled
+        string active_selected_job_key "generated unique when active"
+        bigint worker_pid
+        timestamp launch_started_at
+        timestamp launch_completed_at
+        int worker_exit_code
+        string launch_message
+        bigint duplicate_of_trigger_event_pk FK
         string reason
         timestamp requested_at
     }
@@ -231,6 +248,7 @@ erDiagram
 
     SCHEDULE ||--o{ TRIGGER_EVENT : "records schedule-origin events"
     TRIGGER_SOURCE ||--o{ TRIGGER_EVENT : "standardized trigger source"
+    TRIGGER_EVENT o|--o{ TRIGGER_EVENT : "duplicate references original"
     TRIGGER_EVENT ||--o{ RUN_RECORD : "launch context"
     RUN_RECORD ||--|| RUN_SUMMARY : "run_record_pk linkage"
     RUN_RECORD ||--o{ STEP_RECORD : "contains ordered steps"
@@ -263,6 +281,21 @@ Architecture anchors this schema direction must remain compatible with:
 - [`ADR-0008`](../../adr/control-plane/0008-formalize-control-plane-and-etl-worker-boundary.md)
 
 The earlier SQLite-first local persistence direction remains documented in [`ADR-0009`](../../adr/control-plane/0009-formalize-sqlite-first-local-control-plane-persistence.md) as historical context.
+
+### Trigger-event launch ledger
+
+| Column | Role |
+| --- | --- |
+| `decision_status` | Request-level outcome, such as `ACCEPTED`, `DUPLICATE_SUPPRESSED`, `SKIPPED_OVERLAP`, or `LAUNCH_FAILED` |
+| `launch_status` | Attempt lifecycle: `NOT_STARTED`, `IN_PROGRESS`, `SUCCEEDED`, `BLOCKED`, `FAILED`, or `ABORTED` |
+| `claim_id` | Unique attempt token used for conditional process and outcome updates |
+| `active_run_guard_enabled` | Whether this in-progress attempt participates in overlap prevention |
+| `active_selected_job_key` | Generated key populated only for guarded `IN_PROGRESS` events; a unique index enforces one active attempt per selected job |
+| `worker_pid`, `launch_started_at`, `launch_completed_at`, `worker_exit_code`, `launch_message` | Process, timing, and outcome details |
+| `duplicate_of_trigger_event_pk` | Nullable self-reference to the original event for a duplicate-suppressed request |
+| `created_at`, `updated_at`, `created_by`, `updated_by` | Standard row audit fields |
+
+Both `decision_status` and `launch_status` are exposed to the API and operator UI. Duplicate requests receive a new event identity and remain visible without being launched. Application-side retention pruning is disabled so the ledger remains available for audit; apply retention or archival only as an explicit operational policy that preserves active events.
 
 ## First table direction
 
@@ -513,6 +546,3 @@ Follow-on work that should build from this schema direction includes:
 - retention and cleanup rules for retained control-plane history
 - vendor-tuned indexing and concurrency guidance for PostgreSQL, SQL Server, or MySQL deployments
 - deeper restartability and checkpoint semantics once execution-mode-specific rules are defined
-
-
-

@@ -32,7 +32,6 @@ Scope:
 | `controlplane.triggers.persistence.mode` | `jdbc` | `JdbcTriggerEventRegistry` / `InMemoryTriggerEventRegistry` (`@ConditionalOnProperty`) | Chooses trigger registry backend (`jdbc` or `memory`). |
 | `controlplane.triggers.persistence.mode-marker-path` | `.controlplane/trigger-event-persistence-mode.marker` | `TriggerEventPersistenceModeGuard` | Marker file path used to detect accidental mode flips across restarts. |
 | `controlplane.triggers.persistence.allow-mode-switch` | `false` | `TriggerEventPersistenceModeGuard` | When `false`, startup fails fast on mode mismatch; when `true`, allows intentional reset. |
-| `controlplane.triggers.retention-per-job` | `500` | `JdbcTriggerEventRegistry`, `InMemoryTriggerEventRegistry` | Per-job trigger history retention cap. |
 
 ## Run-summary persistence and refresh behavior
 
@@ -73,6 +72,7 @@ Scope:
 | Property | Default in profile | Used by | Behavior |
 | --- | --- | --- | --- |
 | `controlplane.job-launch.enabled` | `true` | `SelectedJobLaunchService` | Master switch for launching worker processes from control-plane API/scheduler. |
+| `controlplane.job-launch.active-run-policy` | `SKIP_IF_RUNNING` | `SelectedJobLaunchService` | Selected-job-wide arbitration for control-plane launches (`SKIP_IF_RUNNING` or `ALLOW`), across manual and scheduled trigger origins. |
 | `controlplane.job-launch.worker.datasource.url` | `${CONTROLPLANE_WORKER_DB_URL:${controlplane.db.url}}` | `SelectedJobLaunchService` | Worker JVM datasource URL argument for launched runs. |
 | `controlplane.job-launch.worker.datasource.username` | `${CONTROLPLANE_WORKER_DB_USERNAME:${controlplane.db.username}}` | `SelectedJobLaunchService` | Worker JVM datasource username argument. |
 | `controlplane.job-launch.worker.datasource.password` | `${CONTROLPLANE_WORKER_DB_PASSWORD:${controlplane.db.password}}` | `SelectedJobLaunchService` | Worker JVM datasource password argument. |
@@ -110,5 +110,3 @@ Use this checklist whenever `src/main/resources/application-controlplane.propert
 5. For removals, verify no active Java references remain.
 6. For control-plane runtime behavior changes, run focused tests (for example `RunSummaryControllerTest`, trigger/scheduler registry tests).
 7. Restart control-plane locally and verify `/api/v1/system/info` plus one representative flow (runs list/refresh or schedule tick).
-
-
