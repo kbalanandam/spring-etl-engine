@@ -106,6 +106,7 @@ test("job detail helpers render trigger evidence with launched run link and mess
         requestedAt: "2026-06-24T09:15:00Z",
         triggerOrigin: "MANUAL",
         decisionStatus: "ACCEPTED",
+        launchStatus: "SUCCEEDED",
         reason: "manual_operator_request",
         requestedBy: "operator-ui",
         triggerEventId: "te-123",
@@ -124,9 +125,10 @@ test("job detail helpers render trigger evidence with launched run link and mess
     assert.equal(decisionChip.textContent, "ACCEPTED");
     assert.equal(decisionChip.className, "decision-chip");
     assert.equal(decisionChip.classList.contains("decision-chip-success"), true);
-    assert.match(item.children[2].textContent, /^2026-06-24 09:15:00 \|/);
-    assert.match(item.children[2].textContent, /origin=MANUAL/);
-    const runLink = item.children[3];
+    assert.equal(item.children[2].textContent, "Launch: SUCCEEDED");
+    assert.match(item.children[4].textContent, /^2026-06-24 09:15:00 \|/);
+    assert.match(item.children[4].textContent, /origin=MANUAL/);
+    const runLink = item.children[5];
     assert.equal(runLink.tagName, "A");
     assert.equal(runLink.textContent, "42");
     assert.match(runLink.href, /#\/runs\/42\?from=job&job=customer-load&scheduleId=sch-1&scheduleListQuery=sort%3DscheduleKey/);
@@ -135,5 +137,34 @@ test("job detail helpers render trigger evidence with launched run link and mess
   }
 });
 
+test("job detail helpers render duplicate trigger decision and launch status", () => {
+  const dom = installDom([
+    "job-detail-trigger-events-state",
+    "job-detail-trigger-events-list",
+  ]);
 
+  try {
+    const helpers = createHelpers();
+    const list = dom.elements.get("job-detail-trigger-events-list");
+
+    helpers.renderJobTriggerEvents([
+      {
+        requestedAt: "2026-06-24T09:15:00Z",
+        triggerOrigin: "MANUAL",
+        decisionStatus: "DUPLICATE_SUPPRESSED",
+        launchStatus: "NOT_STARTED",
+        triggerEventId: "te-duplicate",
+        duplicateOfTriggerEventId: "te-original",
+      },
+    ], "customer-load", {});
+
+    const item = list.children[0];
+    assert.equal(item.children[0].textContent, "DUPLICATE_SUPPRESSED");
+    assert.equal(item.children[0].classList.contains("decision-chip-warning"), true);
+    assert.equal(item.children[2].textContent, "Launch: NOT_STARTED");
+    assert.match(item.children[4].textContent, /duplicateOf=te-original/);
+  } finally {
+    dom.restore();
+  }
+});
 

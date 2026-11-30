@@ -94,6 +94,7 @@ test("schedule detail helpers build trigger event line with run link and schedul
         requestedAt: "2026-06-23T10:00:00Z",
         triggerOrigin: "event",
         decisionStatus: "ACCEPTED",
+        launchStatus: "SUCCEEDED",
         triggerEventId: "e-1",
         launchedRunId: "42",
       },
@@ -103,20 +104,20 @@ test("schedule detail helpers build trigger event line with run link and schedul
 
     assert.equal(line.tagName, "LI");
     assert.equal(line.className, "job-trigger-event-item");
-    assert.equal(line.children.length, 4);
+    assert.equal(line.children.length, 6);
     assert.equal(line.children[0].tagName, "SPAN");
     assert.equal(line.children[0].className, "decision-chip");
     assert.equal(line.children[0].classList.contains("decision-chip-success"), true);
-    assert.match(line.children[2].textContent, /^2026-06-23 10:00:00 \|/);
-    assert.match(line.children[2].textContent, /origin=EVENT/);
-    assert.equal(line.children[3].tagName, "A");
-    assert.equal(line.children[3].textContent, "42");
-    assert.match(line.children[3].href, /^#\/runs\/42\?/);
-    assert.match(line.children[3].href, /from=schedule/);
-    assert.match(line.children[3].href, /scheduleId=sched-1/);
-    assert.match(line.children[3].href, /scheduleListQuery=f%3Dnightly/);
+    assert.equal(line.children[2].textContent, "Launch: SUCCEEDED");
+    assert.match(line.children[4].textContent, /^2026-06-23 10:00:00 \|/);
+    assert.match(line.children[4].textContent, /origin=EVENT/);
+    assert.equal(line.children[5].tagName, "A");
+    assert.equal(line.children[5].textContent, "42");
+    assert.match(line.children[5].href, /^#\/runs\/42\?/);
+    assert.match(line.children[5].href, /from=schedule/);
+    assert.match(line.children[5].href, /scheduleId=sched-1/);
+    assert.match(line.children[5].href, /scheduleListQuery=f%3Dnightly/);
   } finally {
     dom.restore();
   }
 });
-
