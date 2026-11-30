@@ -7,7 +7,8 @@ and this project adheres to **Semantic Versioning**.
 ## [Unreleased]
 
 ### Changed
-- [Planned `1.11.0`] Deliver bounded `S3` governance follow-on and bounded `F1` advisory recovery/read-model hardening without expanding unsupported resume execution.
+- [1.11.0] Added durable selected-job launch governance across manual and scheduled control-plane triggers, including atomic active-run claims on trigger events, duplicate suppression audit links, explicit stale-claim recovery, and separate decision/launch lifecycle visibility in APIs and operator trigger history. Direct ETL execution remains independent; checkpoint resume and automatic claim expiry remain unsupported.
+- [1.11.0] Made worker process exit status reflect the final Spring Batch result so control-plane launch attempts can distinguish successful and failed ETL outcomes.
 - Moved OWASP dependency scanning out of the broad PR test workflow into a dedicated dependency-security lane, added weekly Dependabot update automation, and tightened suppression/PR review guidance so unrelated PRs see less feed-driven CVE noise without dropping security coverage.
 
 ### Fixed
@@ -581,4 +582,3 @@ and this project adheres to **Semantic Versioning**.
 - Basic CSV/XML Reader and Writer infrastructure.
 - Config-driven Source, Target, and Processor definitions.
 - Job, Step, Reader, Processor, Writer bootstrapping.
-
