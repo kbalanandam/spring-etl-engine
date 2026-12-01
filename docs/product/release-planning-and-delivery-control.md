@@ -150,7 +150,4 @@ Use this compact template for each new target version:
 
 ## Immediate next step
 
-`1.11.0` lane now has `R2` -> `R5` and the F1 rerun-only/recovery contract closed. S3 is the active follow-on delivery, without reopening MVP scheduler/UI scope or making control-plane persistence mandatory for direct ETL runs.
-
-Use [`product-backlog.md`](product-backlog.md) and the S3 detail page as the active `1.11.0` execution trackers. G1 and V4 remain follow-on planning scope.
-
+The `1.11.0` scope, including `R2` -> `R5`, the F1 rerun-only/recovery contract, and S3 selected-job launch governance, is integrated on `master`. The full verification report and post-merge CI are green. Qualify `v1.11.0-rc2` from the merged scope before the final `1.11.0` release; G1 and V4 remain follow-on planning scope.
