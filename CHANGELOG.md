@@ -7,8 +7,6 @@ and this project adheres to **Semantic Versioning**.
 ## [Unreleased]
 
 ### Changed
-- [1.11.0] Added durable selected-job launch governance across manual and scheduled control-plane triggers, including atomic active-run claims on trigger events, duplicate suppression audit links, explicit stale-claim recovery, and separate decision/launch lifecycle visibility in APIs and operator trigger history. Direct ETL execution remains independent; checkpoint resume and automatic claim expiry remain unsupported.
-- [1.11.0] Made worker process exit status reflect the final Spring Batch result so control-plane launch attempts can distinguish successful and failed ETL outcomes.
 - Moved OWASP dependency scanning out of the broad PR test workflow into a dedicated dependency-security lane, added weekly Dependabot update automation, and tightened suppression/PR review guidance so unrelated PRs see less feed-driven CVE noise without dropping security coverage.
 
 ### Fixed
@@ -19,6 +17,12 @@ and this project adheres to **Semantic Versioning**.
 - Removed manual `spring-framework.version` override in `pom.xml` so Spring Boot 3.5.16 manages transitive dependency versions and CVE remediations centrally; this eliminates repetitive manual CVE hunting and aligns the runtime with Spring Boot's security patch lifecycle.
 - Added `docs/operations/cve-management-strategy.md` documenting three-layer approach to CVE management: Spring Boot upstream remediation, temporary suppression for false positives, and future Renovate automation to prevent recurring PR friction from transitive dependency CVEs.
 - Added `docs/operations/pr-label-governance.md` and PR-template guidance so release and governance labels stay consistent across future reviews.
+
+## [1.11.0-rc2] - 2026-12-01
+
+### Changed
+- Added durable selected-job launch governance across manual and scheduled control-plane triggers, including atomic active-run claims on trigger events, duplicate suppression audit links, explicit stale-claim recovery, and separate decision/launch lifecycle visibility in APIs and operator trigger history. Direct ETL execution remains independent; checkpoint resume and automatic claim expiry remain unsupported.
+- Made worker process exit status reflect the final Spring Batch result so control-plane launch attempts can distinguish successful and failed ETL outcomes.
 
 ## [1.11.0-rc1] - 2026-09-05
 
