@@ -10,6 +10,7 @@ import org.slf4j.MDC;
 import org.springframework.batch.core.Job;
 import org.springframework.batch.core.JobExecution;
 import org.springframework.batch.core.JobExecutionException;
+import org.springframework.batch.core.BatchStatus;
 import org.springframework.batch.core.JobParameters;
 import org.springframework.batch.core.launch.JobLauncher;
 
@@ -45,6 +46,7 @@ class EtlJobRunnerTest {
         Job etlJob = mock(Job.class);
         JobExecution jobExecution = mock(JobExecution.class);
         org.mockito.ArgumentCaptor<JobParameters> parametersCaptor = org.mockito.ArgumentCaptor.forClass(JobParameters.class);
+        when(jobExecution.getStatus()).thenReturn(BatchStatus.COMPLETED);
         when(jobLauncher.run(eq(etlJob), any(JobParameters.class))).thenReturn(jobExecution);
 
         RunConfigurationMetadata metadata = new RunConfigurationMetadata(
@@ -60,6 +62,7 @@ class EtlJobRunnerTest {
         EtlJobRunner runner = new EtlJobRunner(jobLauncher, etlJob, metadata);
         runner.run();
 
+        assertEquals(0, runner.processExitCode());
         verify(jobLauncher).run(eq(etlJob), parametersCaptor.capture());
         JobParameters jobParameters = parametersCaptor.getValue();
 
@@ -76,6 +79,30 @@ class EtlJobRunnerTest {
         assertNull(MDC.get(RunLoggingContext.MAIN_FLOW));
         assertNull(MDC.get(RunLoggingContext.SUB_FLOW));
         assertNull(MDC.get(RunLoggingContext.RECOVERY_POLICY));
+    }
+
+    @Test
+    void unsuccessfulBatchExecutionSetsNonzeroWorkerExitCode() throws Exception {
+      JobLauncher jobLauncher = mock(JobLauncher.class);
+      Job etlJob = mock(Job.class);
+      JobExecution jobExecution = mock(JobExecution.class);
+      when(jobExecution.getStatus()).thenReturn(BatchStatus.FAILED);
+      when(jobLauncher.run(eq(etlJob), any(JobParameters.class))).thenReturn(jobExecution);
+
+      RunConfigurationMetadata metadata = new RunConfigurationMetadata(
+          "Customer Load",
+          CUSTOMER_LOAD_JOB_CONFIG,
+          false,
+          "customer-load-main-flow",
+          "default-subflow",
+          JobRecoveryPolicy.RERUN_FROM_START,
+          List.of(step("customers-step", "Customers", "Customers"))
+      );
+
+      EtlJobRunner runner = new EtlJobRunner(jobLauncher, etlJob, metadata);
+      runner.run();
+
+      assertEquals(1, runner.processExitCode());
     }
 
   @Test
@@ -122,6 +149,5 @@ class EtlJobRunnerTest {
         }
     }
 }
-
 
 

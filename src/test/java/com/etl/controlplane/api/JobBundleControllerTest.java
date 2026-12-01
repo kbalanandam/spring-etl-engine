@@ -254,6 +254,10 @@ class JobBundleControllerTest {
 		when(triggerEventRegistry.listByJobKey(eq("customer-load"), eq(5))).thenReturn(List.of(
 				new TriggerEventView("te-existing", "customer-load", "ACCEPTED", "manual_operator_request", "operator@example", Instant.now(), null, "accepted")
 		));
+		when(triggerEventRegistry.recordDuplicateSuppressed(
+				isNull(), eq("customer-load"), eq("manual_operator_request"), eq("operator@example"), anyString(), eq("te-existing")))
+				.thenReturn(new TriggerEventView("te-duplicate", "customer-load", "DUPLICATE_SUPPRESSED",
+						"manual_operator_request", "operator@example", Instant.now(), null, "duplicate"));
 
 		mockMvc.perform(post("/api/v1/jobs/customer-load:trigger-now")
 						.contentType("application/json")
@@ -261,16 +265,18 @@ class JobBundleControllerTest {
 				.andExpect(status().isAccepted())
 				.andExpect(jsonPath("$.jobKey").value("customer-load"))
 				.andExpect(jsonPath("$.decisionStatus").value("DUPLICATE_SUPPRESSED"))
-				.andExpect(jsonPath("$.triggerEventId").value("te-existing"));
+				.andExpect(jsonPath("$.triggerEventId").value("te-duplicate"));
 
 		verify(jobBundleReadModelService).findBundle(eq("customer-load"));
 		verify(triggerEventRegistry).listByJobKey(eq("customer-load"), eq(5));
+		verify(triggerEventRegistry).recordDuplicateSuppressed(
+				isNull(), eq("customer-load"), eq("manual_operator_request"), eq("operator@example"), anyString(), eq("te-existing"));
 		verify(triggerEventRegistry, never()).recordAccepted(any(), any(), any(), any());
 		verify(selectedJobLaunchService, never()).launchSelectedJob(any(), any(), any(), any());
 	}
 
 	@Test
-	void triggerNowContinuesWhenTriggerRegistryIsUnavailable() throws Exception {
+	void triggerNowBlocksWhenTriggerEventCannotBeRecorded() throws Exception {
 		when(jobBundleReadModelService.findBundle(eq("customer-load"))).thenReturn(Optional.of(
 				new JobBundleSummaryView("customer-load", "Customer Load",
 						"src/main/resources/config-jobs/customer-load/job-config.yaml", "READY", List.of())
@@ -278,18 +284,15 @@ class JobBundleControllerTest {
 		when(triggerEventRegistry.listByJobKey(eq("customer-load"), eq(5))).thenThrow(new IllegalStateException("read unavailable"));
 		when(triggerEventRegistry.recordAccepted(eq("customer-load"), eq("manual_operator_request"), eq("operator@example"), anyString()))
 				.thenThrow(new IllegalStateException("write unavailable"));
-		when(selectedJobLaunchService.launchSelectedJob(eq("customer-load"), eq("MANUAL"), isNull(), isNull()))
-				.thenReturn(new SelectedJobLaunchService.LaunchResult(true, "Worker launch started [pid=2222]."));
-
 		mockMvc.perform(post("/api/v1/jobs/customer-load:trigger-now")
 						.contentType("application/json")
 						.content("{\"reason\":\"manual_operator_request\",\"requestedBy\":\"operator@example\"}"))
-				.andExpect(status().isAccepted())
+				.andExpect(status().isServiceUnavailable())
 				.andExpect(jsonPath("$.jobKey").value("customer-load"))
-				.andExpect(jsonPath("$.decisionStatus").value("ACCEPTED"))
+				.andExpect(jsonPath("$.decisionStatus").value("TRIGGER_EVENT_UNAVAILABLE"))
 				.andExpect(jsonPath("$.triggerEventId").value(org.hamcrest.Matchers.nullValue()));
 
-		verify(selectedJobLaunchService).launchSelectedJob(eq("customer-load"), eq("MANUAL"), isNull(), isNull());
+		verify(selectedJobLaunchService, never()).launchSelectedJob(any(), any(), any(), any());
 	}
 
 	@Test
@@ -362,7 +365,6 @@ class JobBundleControllerTest {
 		verify(jobBundleReadModelService).findBundle(eq("missing-job"));
 	}
 }
-
 
 
 

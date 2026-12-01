@@ -22,6 +22,8 @@ It exists to freeze a small, explicit backend contract for UI delivery without c
 - Watermark advancement is claimed atomically per schedule due instant, reducing duplicate schedule ticks when multiple control-plane pollers overlap.
 - Scheduler missed-run behavior is now policy-driven with `controlplane.scheduler.missed-run-policy` (`SKIP` default, optional `CATCH_UP_ONCE` or `CATCH_UP_ALL`) plus `controlplane.scheduler.max-catch-up-iterations` safety bounds.
 - Scheduler overlap behavior is now policy-driven with `controlplane.scheduler.overlap-policy` (`ALLOW` default, optional `SERIALIZE`).
+- Control-plane worker launches use selected-job-wide active-run arbitration (`controlplane.job-launch.active-run-policy=SKIP_IF_RUNNING` by default); manual trigger-now conflicts return `ALREADY_RUNNING`, scheduled conflicts are audited as `SKIPPED_OVERLAP`, and stale claims require explicit operator recovery.
+- `POST /api/v1/jobs/{jobKey}:release-active-run` marks an unresolved launch attempt `ABORTED` only after an operator supplies a reason, requester identity, and `workerStopped=true` confirmation; the attempt row is retained and the action is recorded in trigger history.
 - `GET /api/v1/system/info` now exposes scheduler governance defaults (`schedulerEnabled`, `schedulerMissedRunPolicy`, `schedulerOverlapPolicy`).
 - `GET /api/v1/schedules*` responses now expose persisted scheduler watermark state through `lastAcceptedDueAt` alongside computed `nextDueAt`.
 - Operator UI Job Detail now uses `GET /api/v1/schedules` (filtered by `selectedJobKey`) plus `POST /api/v1/schedules/{scheduleId}:pause|:resume` for bounded native schedule visibility and pause/resume controls without changing selected-job execution boundaries.
@@ -245,10 +247,12 @@ Response body:
 Current behavior:
 
 - returns `202 ACCEPTED` for known jobs
-- records a trigger event in the configured control-plane registry (`jdbc` by default for control-plane profile, `memory` fallback)
-- suppresses duplicate manual trigger-now requests for a short window when the same job, reason, and requester were already accepted moments earlier, returning `decisionStatus=DUPLICATE_SUPPRESSED` with the existing `triggerEventId`
+- records a trigger event before launching and blocks launch if that durable audit row cannot be written
+- suppresses duplicate manual trigger-now requests for a short window by creating a separate `DUPLICATE_SUPPRESSED` event linked to the original event
+- exposes request decision (`decisionStatus`) independently from launch lifecycle (`launchStatus`)
+- marks a duplicate as `launchStatus=NOT_STARTED`; overlap blocks use `launchStatus=BLOCKED`; worker completion updates the original event to `SUCCEEDED` or `FAILED`
 - follows trigger persistence mode-switch guardrails so fallback changes are explicit, not silent (`controlplane.triggers.persistence.allow-mode-switch=true` only for intentional resets)
-- does not launch the worker yet; launch orchestration remains a later slice
+- uses the trigger-event row itself as the atomic selected-job launch claim and retained attempt ledger
 
 ### `GET /api/v1/jobs/{jobKey}/trigger-events`
 
@@ -273,6 +277,11 @@ Response body shape:
       "requestedBy": "operator@example",
       "requestedAt": "2026-05-27T10:15:30Z",
       "launchedRunId": null,
+      "launchStatus": "NOT_STARTED",
+      "workerPid": null,
+      "workerExitCode": null,
+      "launchMessage": null,
+      "duplicateOfTriggerEventId": null,
       "message": "Trigger request accepted as placeholder for reason='manual_operator_request' requestedBy='operator@example'."
     }
   ],
@@ -632,6 +641,7 @@ Current behavior:
 
 - trigger history is retrieved by `scheduleId` from the shared trigger-event registry, so multiple schedules targeting the same job stay isolated in drill-down views
 - items are returned newest recorded first using the trigger registry's persisted insertion order
+- each row includes both `decisionStatus` and `launchStatus`, so overlap blocks, duplicates, worker outcomes, and recovery are distinguishable in the operator UI
 - displayed `requestedAt` timestamps remain the recorded event timestamps, so a future-dated row can still display a later time than newer rows if clocks were skewed when it was captured
 
 When scheduler tick mode is enabled, the same history can include records with `reason=schedule_tick` and `requestedBy=scheduler`.
@@ -762,6 +772,3 @@ When these APIs are implemented, validate at least:
 - [`control-plane-worker-boundary.md`](control-plane-worker-boundary.md)
 - [`control-plane-operational-data-model.md`](control-plane-operational-data-model.md)
 - [`job-history-and-operational-observability.md`](job-history-and-operational-observability.md)
-
-
-

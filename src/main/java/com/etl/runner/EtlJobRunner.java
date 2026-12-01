@@ -5,7 +5,9 @@ import com.etl.exception.EtlExceptionDetails;
 import com.etl.logging.RunLoggingContext;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
+import org.springframework.batch.core.BatchStatus;
 import org.springframework.batch.core.Job;
+import org.springframework.batch.core.JobExecution;
 import org.springframework.batch.core.JobExecutionException;
 import org.springframework.batch.core.JobParameters;
 import org.springframework.batch.core.JobParametersBuilder;
@@ -37,11 +39,16 @@ public class EtlJobRunner implements CommandLineRunner {
 	private final JobLauncher jobLauncher;
 	private final Job etlJob;
 	private final RunConfigurationMetadata runConfigurationMetadata;
+	private volatile int processExitCode = 1;
 
 	public EtlJobRunner(JobLauncher jobLauncher, Job etlJob, RunConfigurationMetadata runConfigurationMetadata) {
 		this.jobLauncher = jobLauncher;
 		this.etlJob = etlJob;
 		this.runConfigurationMetadata = runConfigurationMetadata;
+	}
+
+	public int processExitCode() {
+		return processExitCode;
 	}
 
 	@Override
@@ -91,14 +98,28 @@ public class EtlJobRunner implements CommandLineRunner {
 	                    defaultString(runConfigurationMetadata.jobConfigPath()),
 	                    runConfigurationMetadata.steps().size(),
 	                    formatPlannedSteps(runConfigurationMetadata.steps()));
-            jobLauncher.run(etlJob, jobParameters);
-	            logger.info("RUN_EVENT event=run_finished scenario={} mainFlow={} subFlow={} recoveryPolicy={} runMode={} triggerEventId={} plannedStepCount={}",
+            JobExecution execution = jobLauncher.run(etlJob, jobParameters);
+			BatchStatus batchStatus = execution == null ? null : execution.getStatus();
+			if (batchStatus != BatchStatus.COMPLETED) {
+				logger.error("RUN_EVENT event=run_failed scenario={} mainFlow={} subFlow={} recoveryPolicy={} runMode={} triggerEventId={} batchStatus={}",
+						runConfigurationMetadata.scenarioName(),
+						defaultString(runConfigurationMetadata.mainFlowName()),
+						defaultString(runConfigurationMetadata.subFlowName()),
+						runConfigurationMetadata.recoveryPolicy() == null ? "" : runConfigurationMetadata.recoveryPolicy().logValue(),
+						runMode,
+						triggerEventId,
+						batchStatus);
+				return;
+			}
+			processExitCode = 0;
+			logger.info("RUN_EVENT event=run_finished scenario={} mainFlow={} subFlow={} recoveryPolicy={} runMode={} triggerEventId={} batchStatus={} plannedStepCount={}",
 	                    runConfigurationMetadata.scenarioName(),
 	                    defaultString(runConfigurationMetadata.mainFlowName()),
 	                    defaultString(runConfigurationMetadata.subFlowName()),
 	                    runConfigurationMetadata.recoveryPolicy() == null ? "" : runConfigurationMetadata.recoveryPolicy().logValue(),
 	                    runMode,
 	                    triggerEventId,
+	                    batchStatus,
 	                    runConfigurationMetadata.steps().size());
         } catch (Exception e) {
 	            logger.error("RUN_EVENT event=run_failed scenario={} mainFlow={} subFlow={} recoveryPolicy={} runMode={} triggerEventId={} failureCategory={} exceptionType={} rootCause={}",

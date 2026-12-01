@@ -54,6 +54,39 @@ public class TriggerEvent {
 	@Column(name = "external_origin_key", length = 200)
 	private String externalOriginKey;
 
+	@Column(name = "launch_status", nullable = false, length = 20)
+	private String launchStatus = "NOT_STARTED";
+
+	@Column(name = "claim_id", length = 80)
+	private String claimId;
+
+	@Column(name = "active_run_guard_enabled", nullable = false)
+	private Boolean activeRunGuardEnabled = false;
+
+	@Column(name = "active_selected_job_key", insertable = false, updatable = false, length = 200)
+	private String activeSelectedJobKey;
+
+	@Column(name = "worker_pid")
+	private Long workerPid;
+
+	@Column(name = "launch_started_at")
+	private LocalDateTime launchStartedAt;
+
+	@Column(name = "launch_completed_at")
+	private LocalDateTime launchCompletedAt;
+
+	@Column(name = "worker_exit_code")
+	private Integer workerExitCode;
+
+	@Column(name = "launch_message", length = 2000)
+	private String launchMessage;
+
+	@Column(name = "duplicate_of_trigger_event_pk")
+	private Long duplicateOfTriggerEventPk;
+
+	@Column(name = "duplicate_of_trigger_event_id", length = 80)
+	private String duplicateOfTriggerEventId;
+
 	@Column(name = "updated_at")
 	private LocalDateTime updatedAt;
 
@@ -175,6 +208,94 @@ public class TriggerEvent {
 		this.externalOriginKey = externalOriginKey;
 	}
 
+	public String getLaunchStatus() {
+		return launchStatus;
+	}
+
+	public void setLaunchStatus(String launchStatus) {
+		this.launchStatus = launchStatus;
+	}
+
+	public String getClaimId() {
+		return claimId;
+	}
+
+	public void setClaimId(String claimId) {
+		this.claimId = claimId;
+	}
+
+	public Boolean getActiveRunGuardEnabled() {
+		return activeRunGuardEnabled;
+	}
+
+	public void setActiveRunGuardEnabled(Boolean activeRunGuardEnabled) {
+		this.activeRunGuardEnabled = activeRunGuardEnabled;
+	}
+
+	public String getActiveSelectedJobKey() {
+		return activeSelectedJobKey;
+	}
+
+	public void setActiveSelectedJobKey(String activeSelectedJobKey) {
+		this.activeSelectedJobKey = activeSelectedJobKey;
+	}
+
+	public Long getWorkerPid() {
+		return workerPid;
+	}
+
+	public void setWorkerPid(Long workerPid) {
+		this.workerPid = workerPid;
+	}
+
+	public LocalDateTime getLaunchStartedAt() {
+		return launchStartedAt;
+	}
+
+	public void setLaunchStartedAt(LocalDateTime launchStartedAt) {
+		this.launchStartedAt = launchStartedAt;
+	}
+
+	public LocalDateTime getLaunchCompletedAt() {
+		return launchCompletedAt;
+	}
+
+	public void setLaunchCompletedAt(LocalDateTime launchCompletedAt) {
+		this.launchCompletedAt = launchCompletedAt;
+	}
+
+	public Integer getWorkerExitCode() {
+		return workerExitCode;
+	}
+
+	public void setWorkerExitCode(Integer workerExitCode) {
+		this.workerExitCode = workerExitCode;
+	}
+
+	public String getLaunchMessage() {
+		return launchMessage;
+	}
+
+	public void setLaunchMessage(String launchMessage) {
+		this.launchMessage = launchMessage;
+	}
+
+	public Long getDuplicateOfTriggerEventPk() {
+		return duplicateOfTriggerEventPk;
+	}
+
+	public void setDuplicateOfTriggerEventPk(Long duplicateOfTriggerEventPk) {
+		this.duplicateOfTriggerEventPk = duplicateOfTriggerEventPk;
+	}
+
+	public String getDuplicateOfTriggerEventId() {
+		return duplicateOfTriggerEventId;
+	}
+
+	public void setDuplicateOfTriggerEventId(String duplicateOfTriggerEventId) {
+		this.duplicateOfTriggerEventId = duplicateOfTriggerEventId;
+	}
+
 	public LocalDateTime getUpdatedAt() {
 		return updatedAt;
 	}
@@ -199,4 +320,3 @@ public class TriggerEvent {
 		this.updatedBy = updatedBy;
 	}
 }
-

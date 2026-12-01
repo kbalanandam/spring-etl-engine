@@ -41,7 +41,7 @@ Planned scope:
 - `R3` portable control-plane history persistence without breaking current read-model/API contracts
 - `R4` migration/versioning baseline that stays separate from bootstrap repair behavior
 - `R5` release-facing parity evidence for MySQL/MSSQL/PostgreSQL plus control-plane-disabled fallback proof
-- `S3` follow-on scheduler governance hardening once the persistence lane is stable enough to support run-state-aware overlap/audit behavior
+- `S3` selected-job-wide active-run governance across scheduled and manual launches, with audited overlap decisions and explicit stale-claim recovery
 - `F1` implementation-oriented recovery/read-model hardening that keeps advisory recovery shipped while deferring unsupported resume execution
 
 Out of scope for `1.11.0`:
@@ -150,8 +150,7 @@ Use this compact template for each new target version:
 
 ## Immediate next step
 
-`1.11.0` lane now has `R2` -> `R5` closed for the product-grade optional control-plane persistence slice; the active follow-on scope is `S3`, `F1`, `G1`, and `V4` without reopening MVP scheduler/UI scope or making control-plane persistence mandatory for direct ETL runs.
+`1.11.0` lane now has `R2` -> `R5` and the F1 rerun-only/recovery contract closed. S3 is the active follow-on delivery, without reopening MVP scheduler/UI scope or making control-plane persistence mandatory for direct ETL runs.
 
-Use [`product-backlog.md`](product-backlog.md) plus the Epic/detail pages for `S3`, `F1`, `G1`, and `V4` as the active execution trackers for the next `1.11.0` follow-on slices.
-
+Use [`product-backlog.md`](product-backlog.md) and the S3 detail page as the active `1.11.0` execution trackers. G1 and V4 remain follow-on planning scope.
 

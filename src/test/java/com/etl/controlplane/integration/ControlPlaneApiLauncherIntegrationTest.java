@@ -151,7 +151,9 @@ class ControlPlaneApiLauncherIntegrationTest {
 
 		mockMvc.perform(get("/api/v1/jobs/customer-load/trigger-events"))
 				.andExpect(status().isOk())
-				.andExpect(jsonPath("$.totalItems").value(1));
+				.andExpect(jsonPath("$.totalItems").value(2))
+				.andExpect(jsonPath("$.items[0].decisionStatus").value("DUPLICATE_SUPPRESSED"))
+				.andExpect(jsonPath("$.items[0].launchStatus").value("NOT_STARTED"));
 
 		mockMvc.perform(get("/api/v1/runs").param("limit", "5"))
 				.andExpect(status().isOk())
@@ -285,7 +287,6 @@ class ControlPlaneApiLauncherIntegrationTest {
 		));
 	}
 }
-
 
 
 

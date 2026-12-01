@@ -158,6 +158,8 @@ These scaffolds are additive. Existing files stay in current paths for compatibi
 - [`adr/etl-core/0011-enforce-single-default-processor-contract.md`](adr/etl-core/0011-enforce-single-default-processor-contract.md)
 - [`adr/foundations/0012-adopt-capability-first-hypercare-evolution.md`](adr/foundations/0012-adopt-capability-first-hypercare-evolution.md) - capability-first OneFlow evolution with optional later service extraction
 - [`adr/foundations/0013-keep-spring-etl-engine-technical-identity-and-oneflow-product-name.md`](adr/foundations/0013-keep-spring-etl-engine-technical-identity-and-oneflow-product-name.md) - formal naming split between technical identity and product-facing brand copy
+- [`adr/control-plane/0014-freeze-jpa-hibernate-control-plane-persistence-boundary.md`](adr/control-plane/0014-freeze-jpa-hibernate-control-plane-persistence-boundary.md)
+- [`adr/control-plane/0015-store-selected-job-launch-claims-on-trigger-events.md`](adr/control-plane/0015-store-selected-job-launch-claims-on-trigger-events.md)
 - [`adr/TEMPLATE.md`](adr/TEMPLATE.md) - template for future ADRs
 
 ### Configuration references

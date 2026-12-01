@@ -10,8 +10,10 @@ import com.etl.controlplane.persistence.jpa.repository.ScheduleRepository;
 import com.etl.controlplane.persistence.jpa.repository.TriggerEventRepository;
 import com.etl.controlplane.persistence.jpa.repository.TriggerSourceRepository;
 import org.springframework.beans.factory.annotation.Value;
+import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.boot.autoconfigure.condition.ConditionalOnProperty;
 import org.springframework.stereotype.Repository;
+import org.springframework.dao.DataIntegrityViolationException;
 
 import java.time.Instant;
 import java.time.LocalDateTime;
@@ -33,23 +35,31 @@ public class JpaTriggerEventRegistry implements TriggerEventRegistry {
 	private final RunRecordRepository runRecordRepository;
 	private final ScheduleRepository scheduleRepository;
 	private final JpaControlPlanePkAllocator pkAllocator;
-	private final int retentionPerJob;
 	private final String auditActor;
 
+	@Autowired
 	public JpaTriggerEventRegistry(TriggerEventRepository triggerEventRepository,
 	                              TriggerSourceRepository triggerSourceRepository,
 	                              RunRecordRepository runRecordRepository,
 	                              ScheduleRepository scheduleRepository,
 	                              JpaControlPlanePkAllocator pkAllocator,
-	                              @Value("${controlplane.triggers.retention-per-job:100}") int retentionPerJob,
 	                              @Value("${spring.application.name:spring-etl-engine}") String applicationName) {
 		this.triggerEventRepository = triggerEventRepository;
 		this.triggerSourceRepository = triggerSourceRepository;
 		this.runRecordRepository = runRecordRepository;
 		this.scheduleRepository = scheduleRepository;
 		this.pkAllocator = pkAllocator;
-		this.retentionPerJob = Math.max(1, retentionPerJob);
 		this.auditActor = resolveAuditActor(applicationName);
+	}
+
+	public JpaTriggerEventRegistry(TriggerEventRepository triggerEventRepository,
+	                              TriggerSourceRepository triggerSourceRepository,
+	                              RunRecordRepository runRecordRepository,
+	                              ScheduleRepository scheduleRepository,
+	                              JpaControlPlanePkAllocator pkAllocator,
+	                              int ignoredRetention,
+	                              String applicationName) {
+		this(triggerEventRepository, triggerSourceRepository, runRecordRepository, scheduleRepository, pkAllocator, applicationName);
 	}
 
 	@Override
@@ -60,6 +70,98 @@ public class JpaTriggerEventRegistry implements TriggerEventRegistry {
 	@Override
 	public TriggerEventView recordAcceptedForSchedule(String scheduleId, String jobKey, String reason, String requestedBy, String message) {
 		return recordAcceptedInternal(scheduleId, "SCHEDULE", jobKey, reason, requestedBy, message);
+	}
+
+	@Override
+	public TriggerEventView recordDuplicateSuppressed(String scheduleId, String jobKey, String reason, String requestedBy,
+	                                                  String message, String duplicateOfTriggerEventId) {
+		TriggerEventView recorded = recordAcceptedInternal(scheduleId, scheduleId == null ? "MANUAL" : "SCHEDULE",
+				jobKey, reason, requestedBy, message, "DUPLICATE_SUPPRESSED", duplicateOfTriggerEventId);
+		return recorded;
+	}
+
+	@Override
+	@org.springframework.transaction.annotation.Transactional
+	public boolean updateDecision(String triggerEventId, String decisionStatus, String message) {
+		String normalizedId = normalize(triggerEventId);
+		if (normalizedId.isBlank()) {
+			return false;
+		}
+		return triggerEventRepository.findByTriggerEventId(normalizedId)
+				.map(event -> {
+					event.setDecisionStatus(normalize(decisionStatus));
+					event.setMessage(message);
+					event.setUpdatedAt(LocalDateTime.now(ZoneOffset.UTC));
+					event.setUpdatedBy(auditActor);
+					triggerEventRepository.save(event);
+					return true;
+				})
+				.orElse(false);
+	}
+
+	@Override
+	public boolean tryAcquire(String selectedJobKey, String triggerEventId, String claimId, Instant claimedAt, boolean enforceActiveRun) {
+		String jobKey = normalize(selectedJobKey);
+		String eventId = normalize(triggerEventId);
+		String normalizedClaimId = normalize(claimId);
+		if (jobKey.isBlank() || eventId.isBlank() || normalizedClaimId.isBlank() || claimedAt == null) {
+			return false;
+		}
+		LocalDateTime startedAt = LocalDateTime.ofInstant(claimedAt, ZoneOffset.UTC);
+		try {
+			return triggerEventRepository.acquireLaunch(eventId, jobKey, normalizedClaimId, enforceActiveRun,
+					startedAt, auditActor) > 0;
+		} catch (DataIntegrityViolationException ex) {
+			if (enforceActiveRun && findActive(jobKey).isPresent()) {
+				return false;
+			}
+			throw ex;
+		}
+	}
+
+	@Override
+	public boolean recordLaunchBlocked(String selectedJobKey, String triggerEventId, String decisionStatus,
+	                                  Instant attemptedAt, String message) {
+		String jobKey = normalize(selectedJobKey);
+		String eventId = normalize(triggerEventId);
+		if (jobKey.isBlank() || eventId.isBlank() || attemptedAt == null) {
+			return false;
+		}
+		return triggerEventRepository.blockLaunch(eventId, jobKey, normalize(decisionStatus),
+				LocalDateTime.ofInstant(attemptedAt, ZoneOffset.UTC), message, auditActor) > 0;
+	}
+
+	@Override
+	public Optional<TriggerEventRegistry.ActiveLaunch> findActive(String selectedJobKey) {
+		String key = normalize(selectedJobKey);
+		if (key.isBlank()) {
+			return Optional.empty();
+		}
+		return triggerEventRepository.findFirstByJobKeyIgnoreCaseAndLaunchStatusAndActiveRunGuardEnabled(
+				key, LaunchStatus.IN_PROGRESS.name(), true).map(event -> new ActiveLaunch(
+				event.getJobKey(),
+				event.getClaimId(),
+				event.getTriggerEventId(),
+				event.getLaunchStartedAt() == null ? null : event.getLaunchStartedAt().toInstant(ZoneOffset.UTC),
+				event.getWorkerPid()
+		));
+	}
+
+	@Override
+	public boolean updateWorkerPid(String triggerEventId, String claimId, long workerPid) {
+		return triggerEventRepository.updateWorkerPid(normalize(triggerEventId), normalize(claimId), workerPid,
+				LocalDateTime.now(ZoneOffset.UTC), auditActor) > 0;
+	}
+
+	@Override
+	public boolean finishLaunch(String triggerEventId, String claimId, LaunchStatus status, Integer workerExitCode,
+	                           String message, String updatedBy) {
+		if (status != LaunchStatus.SUCCEEDED && status != LaunchStatus.FAILED && status != LaunchStatus.ABORTED) {
+			return false;
+		}
+		String actor = normalize(updatedBy).isBlank() ? auditActor : updatedBy.trim();
+		return triggerEventRepository.finishLaunch(normalize(triggerEventId), normalize(claimId), status.name(),
+				LocalDateTime.now(ZoneOffset.UTC), workerExitCode, message, actor) > 0;
 	}
 
 	@Override
@@ -125,6 +227,17 @@ public class JpaTriggerEventRegistry implements TriggerEventRegistry {
 	                                              String reason,
 	                                              String requestedBy,
 	                                              String message) {
+		return recordAcceptedInternal(scheduleId, triggerOrigin, jobKey, reason, requestedBy, message, "ACCEPTED", null);
+	}
+
+	private TriggerEventView recordAcceptedInternal(String scheduleId,
+	                                              String triggerOrigin,
+	                                              String jobKey,
+	                                              String reason,
+	                                              String requestedBy,
+	                                              String message,
+	                                              String decisionStatus,
+	                                              String duplicateOfTriggerEventId) {
 		String normalizedJobKey = normalize(jobKey);
 		String normalizedReason = normalize(reason);
 		String normalizedRequestedBy = normalize(requestedBy);
@@ -139,7 +252,7 @@ public class JpaTriggerEventRegistry implements TriggerEventRegistry {
 		triggerEvent.setTriggerSourcePk(resolveOrCreateTriggerSourcePk(normalizedTriggerOrigin, requestedAtUtc));
 		triggerEvent.setTriggerEventId("te-" + UUID.randomUUID());
 		triggerEvent.setJobKey(normalizedJobKey);
-		triggerEvent.setDecisionStatus("ACCEPTED");
+		triggerEvent.setDecisionStatus(decisionStatus);
 		triggerEvent.setReason(normalizedReason);
 		triggerEvent.setRequestedBy(normalizedRequestedBy);
 		triggerEvent.setRequestedAt(requestedAtUtc);
@@ -149,23 +262,35 @@ public class JpaTriggerEventRegistry implements TriggerEventRegistry {
 		triggerEvent.setTriggerOrigin(normalizedTriggerOrigin);
 		triggerEvent.setSchedulePk(schedulePk);
 		triggerEvent.setExternalOriginKey(null);
+		triggerEvent.setLaunchStatus(LaunchStatus.NOT_STARTED.name());
+		triggerEvent.setActiveRunGuardEnabled(false);
+		String duplicateId = normalize(duplicateOfTriggerEventId);
+		triggerEvent.setDuplicateOfTriggerEventId(duplicateId.isBlank() ? null : duplicateId);
+		triggerEvent.setDuplicateOfTriggerEventPk(duplicateId.isBlank() ? null : triggerEventRepository.findByTriggerEventId(duplicateId)
+				.map(TriggerEvent::getTriggerEventPk)
+				.orElse(null));
 		triggerEvent.setUpdatedAt(requestedAtUtc);
 		triggerEvent.setCreatedBy(auditActor);
 		triggerEvent.setUpdatedBy(auditActor);
 		triggerEventRepository.save(triggerEvent);
 
-		pruneOverflow(normalizedJobKey);
-
 		return new TriggerEventView(
 				triggerEvent.getTriggerEventId(),
 				normalizedJobKey,
-				"ACCEPTED",
+				decisionStatus,
 				normalizedReason,
 				normalizedRequestedBy,
 				requestedAt,
 				null,
 				message,
-				normalizedTriggerOrigin
+				normalizedTriggerOrigin,
+				LaunchStatus.NOT_STARTED.name(),
+				null,
+				null,
+				null,
+				duplicateId.isBlank() ? null : duplicateId,
+				null,
+				false
 		);
 	}
 
@@ -223,7 +348,14 @@ public class JpaTriggerEventRegistry implements TriggerEventRegistry {
 				requestedAt,
 				launchedRunId,
 				entity.getMessage(),
-				triggerOrigin
+				triggerOrigin,
+				entity.getLaunchStatus(),
+				entity.getWorkerPid(),
+				entity.getWorkerExitCode(),
+				entity.getLaunchMessage(),
+				entity.getDuplicateOfTriggerEventId(),
+				entity.getClaimId(),
+				entity.getActiveRunGuardEnabled()
 		);
 	}
 
@@ -262,18 +394,6 @@ public class JpaTriggerEventRegistry implements TriggerEventRegistry {
 					.orElse(null);
 		}
 		return null;
-	}
-
-	private void pruneOverflow(String jobKey) {
-		long count = triggerEventRepository.countByJobKey(jobKey);
-		if (count <= retentionPerJob) {
-			return;
-		}
-		List<TriggerEvent> events = triggerEventRepository.findByJobKeyOrderByTriggerEventPkDesc(jobKey);
-		if (events.size() <= retentionPerJob) {
-			return;
-		}
-		events.subList(retentionPerJob, events.size()).forEach(triggerEventRepository::delete);
 	}
 
 	private String normalize(String value) {
@@ -317,7 +437,3 @@ public class JpaTriggerEventRegistry implements TriggerEventRegistry {
 		};
 	}
 }
-
-
-
-

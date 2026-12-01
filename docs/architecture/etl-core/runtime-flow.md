@@ -27,6 +27,8 @@ Use that page when you want the product flow to be revealed step by step, includ
 
 This diagram shows the shipped runtime path for one ETL run from startup to completion.
 
+The worker process exit code reflects the final Spring Batch status: `COMPLETED` exits successfully, while other terminal statuses exit non-zero. The control-plane launch-attempt ledger uses that result to retain `SUCCEEDED` versus `FAILED` outcomes; a process that never reports completion remains `IN_PROGRESS` until explicit operator recovery.
+
 ```mermaid
 flowchart TD
     A[Application starts] --> B[ConfigLoader resolves selected config set]
@@ -486,4 +488,3 @@ flowchart TD
 ```
 
 This shipped first slice is described in [`file-ingestion-hardening.md`](file-ingestion-hardening.md), which also preserves the broader deferred follow-on direction beyond the current CSV-focused implementation.
-
